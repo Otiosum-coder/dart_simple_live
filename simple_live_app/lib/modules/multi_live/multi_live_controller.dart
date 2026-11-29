@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 
 import 'multi_live_device_policy.dart';
 import 'session/multi_live_room_session.dart';
@@ -74,6 +75,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   Future<void> _operations = Future.value();
   Future<void> _leases = Future.value();
   final _pendingDanmaku = <(MultiLiveRoomSession, String)>{};
+  final _reloadingRoomIds = <String>{};
   Future<void>? _closingFuture;
   final _stopPicking = Completer<MultiLiveRoomSpec?>();
 
@@ -106,6 +108,29 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
             settingsBuilder: _settingsBuilder == null
                 ? null
                 : (context) => _settingsBuilder!(context, session),
+            reloading: _reloadingRoomIds.contains(session.id),
+            durationBuilder: (context) {
+              final room = session.room;
+              if (room == null) return const SizedBox.shrink();
+              return Obx(() {
+                final value = room.liveDuration.value;
+                return Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(
+                    '已播 $value',
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.visible,
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelSmall
+                        ?.copyWith(fontFeatures: const [
+                      FontFeature.tabularFigures()
+                    ]),
+                  ),
+                );
+              });
+            },
           ),
       ];
 
@@ -419,6 +444,28 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
       if (identical(_sender, previous)) _sender = null;
     }
   }
+
+  @override
+  bool isRoomReloading(String id) => _reloadingRoomIds.contains(id);
+
+  @override
+  Future<void> reloadRoom(String id) => _run(() async {
+        if (_closing) return;
+        final session = sessionFor(id);
+        if (session == null) return;
+        // 已在重载中则忽略重复触发。
+        if (!_reloadingRoomIds.add(id)) return;
+        _notify();
+        try {
+          final room = session.room;
+          if (room != null) await room.reloadRoomData();
+        } catch (_) {
+          _show('重新加载房间失败，请重试');
+        } finally {
+          _reloadingRoomIds.remove(id);
+          _notify();
+        }
+      });
 
   @override
   Future<void> closeRoom(String id) => _run(() => _remove(id));

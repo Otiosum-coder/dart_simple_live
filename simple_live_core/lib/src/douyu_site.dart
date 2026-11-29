@@ -585,9 +585,25 @@ class DouyuSite implements LiveSite {
   @override
   Future<List<LiveSuperChatMessage>> getSuperChatMessage({
     required String roomId,
-  }) {
-    //尚不支持
-    return Future.value([]);
+  }) async {
+    final result = await HttpClient.instance.getJson(
+      "https://www.douyu.com/japi/revenuenc/web/voiceDanmu/play/queryQueue",
+      queryParameters: {"rid": roomId},
+      header: {
+        ...requestHeaders(referer: "https://www.douyu.com/$roomId"),
+        "X-Requested-With": "XMLHttpRequest",
+      },
+    );
+    if (result is! Map || result["error"]?.toString() != "0") {
+      throw CoreError(
+        result is Map
+            ? result["msg"]?.toString() ?? "斗鱼 SC 读取失败"
+            : "斗鱼 SC 响应无效",
+      );
+    }
+    final parser = DouyuDanmaku()
+      ..danmakuArgs = DouyuDanmakuArgs(roomId: roomId);
+    return parser.parseSuperChatQueue(result["data"]);
   }
 }
 

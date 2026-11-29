@@ -10,6 +10,7 @@ import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/requests/http_client.dart';
 import 'package:simple_live_app/services/huya_cookie_harvester.dart';
+import 'package:simple_live_app/services/huya_main_session.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
@@ -37,8 +38,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
   static HuyaAccountService get instance => Get.find<HuyaAccountService>();
   static const _metadataKey = 'HuyaCookieMetadataV1';
   static const checkInterval = Duration(minutes: 5);
-  static final _userInfoUri =
-      Uri.parse('https://www.huya.com/udb_web/udbport2.php');
+  static final _userInfoUri = HuyaMainSession.checkUri;
   final Dio? _dio;
   final DateTime Function() _now;
   final Future<HuyaCookieJar?> Function(HuyaCookieJar) _harvester;
@@ -241,8 +241,9 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
     return future.then<void>((_) {});
   }
 
-  Future<_HuyaSessionState> _check(int generation, int revision,
-      String expected, HuyaCookieJar candidate) async {
+  Future<_HuyaSessionState> _check(
+      int generation, int revision, String expected, HuyaCookieJar candidate,
+      {bool notifyExpired = true}) async {
     if (_identityProblem(expected, expected) != null) {
       _trace('check', reason: 'missing_expected_identity');
       return _HuyaSessionState.unknown;
@@ -276,7 +277,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
         generation, revision, expected, recovered.candidate ?? _candidate(),
         stage: 'recheck');
     if (result == _HuyaSessionState.invalid) {
-      _expireIfCurrent(generation, revision, notify: true);
+      _expireIfCurrent(generation, revision, notify: notifyExpired);
     }
     return result;
   }
@@ -312,34 +313,11 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
     }
     if (generation != _generation) return false;
     final revision = _cookieRevision;
-    final expected = cookie;
-    final candidate =
-        await _harvestCandidate(generation, revision, expected, _candidate());
-    if (!_isCurrent(generation, revision)) {
-      _trace('recover', reason: 'stale_after_harvest');
-      return false;
-    }
-    if (candidate.rejected) {
-      _trace('recover', reason: 'rejected_candidate');
-      return false;
-    }
     _lastCheck = _now();
-    var result = await _validate(
-        generation, revision, expected, candidate.candidate ?? _candidate(),
-        stage: 'recover');
-    if (result == _HuyaSessionState.invalid &&
-        _isCurrent(generation, revision)) {
-      _trace('recover', reason: 'first_false_recover', auth: result);
-      final retried =
-          await _harvestCandidate(generation, revision, expected, _candidate());
-      if (!_isCurrent(generation, revision)) return false;
-      result = await _validate(
-          generation, revision, expected, retried.candidate ?? _candidate(),
-          stage: 'recover_recheck');
-      if (result == _HuyaSessionState.invalid) {
-        _expireIfCurrent(generation, revision, notify: false);
-      }
-    }
+    // 与启动检查共用同一路径：当前 App 会话失败后才尝试网页候选。
+    final result = await _check(generation, revision, cookie, _candidate(),
+        notifyExpired: false);
+    _trace('recover', reason: 'current_session_checked', auth: result);
     return generation == _generation && result == _HuyaSessionState.valid;
   }
 
@@ -392,8 +370,10 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
 
   bool _bodyIdentityMismatch(Map data, String expected) {
     final expectedUid = parseCookieMap(expected)['udb_uid'] ?? '';
-    final actual = data['udb_uid'];
-    return actual != null && actual.toString() != expectedUid;
+    final actual = data['uid'];
+    return data['isLogined'] == true &&
+        actual != null &&
+        actual.toString().trim() != expectedUid;
   }
 
   Future<_HuyaSessionState> _validate(
@@ -411,7 +391,6 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
     try {
       final response = await (_dio ?? HttpClient.instance.dio).get<dynamic>(
         _userInfoUri.toString(),
-        queryParameters: {'m': 'User', 'do': 'getUserInfo'},
         options: Options(
             responseType: ResponseType.plain,
             followRedirects: false,
@@ -439,17 +418,8 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
             reason: 'http_status', http: response.statusCode, delta: delta);
         return _HuyaSessionState.unknown;
       }
-      final dynamic data;
-      try {
-        data = response.data is String
-            ? jsonDecode(response.data as String)
-            : response.data;
-      } catch (_) {
-        _trace(stage,
-            reason: 'invalid_json', http: response.statusCode, delta: delta);
-        return _HuyaSessionState.unknown;
-      }
-      if (data is! Map) {
+      final data = HuyaMainSession.decode(response.data);
+      if (data == null) {
         _trace(stage,
             reason: 'unknown_format', http: response.statusCode, delta: delta);
         return _HuyaSessionState.unknown;
@@ -459,6 +429,15 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
           : data['isLogined'] == false
               ? _HuyaSessionState.invalid
               : _HuyaSessionState.unknown;
+      if (state == _HuyaSessionState.valid &&
+          (data['uid']?.toString().trim() ?? '').isEmpty) {
+        _trace(stage,
+            reason: 'missing_response_identity',
+            http: response.statusCode,
+            auth: state,
+            delta: delta);
+        return _HuyaSessionState.unknown;
+      }
       final identity = _identityProblem(header, expected);
       if (identity == 'identity_mismatch' ||
           _bodyIdentityMismatch(data, expected)) {

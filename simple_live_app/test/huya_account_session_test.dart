@@ -20,11 +20,16 @@ class _Adapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-ResponseBody _json(Object body, {List<String> cookies = const []}) =>
-    ResponseBody.fromString(jsonEncode(body), 200, headers: {
-      Headers.contentTypeHeader: ['application/json'],
-      if (cookies.isNotEmpty) 'set-cookie': cookies,
-    });
+ResponseBody _json(Object body, {List<String> cookies = const []}) {
+  // 常用伪账号101；官方已登录响应包含顶层uid，显式值可覆盖以测试冲突。
+  final payload = body is Map && body['isLogined'] == true
+      ? <String, dynamic>{'uid': 101, ...Map<String, dynamic>.from(body)}
+      : body;
+  return ResponseBody.fromString(jsonEncode(payload), 200, headers: {
+    Headers.contentTypeHeader: ['application/json'],
+    if (cookies.isNotEmpty) 'set-cookie': cookies,
+  });
+}
 
 class _Harness {
   DateTime now = DateTime.utc(2026, 1, 1);
@@ -514,7 +519,7 @@ void main() {
       final stored = Map<String, Object?>.from(h.storage);
       h.harvest = (_) async => HuyaCookieJar.restore(candidate);
       h.resetJournal();
-      expect(await service.recoverSession(), isFalse);
+      await service.harvestCookie();
       expect(service.cookie, accepted);
       expect(service.logined.value, isTrue);
       expect(h.requests, 0);
@@ -533,7 +538,7 @@ void main() {
       final stored = Map<String, Object?>.from(h.storage);
       h.reply = (_) async => _json({
             'isLogined': true,
-            if (inBody) 'udb_uid': 202,
+            if (inBody) 'uid': 202,
             'userNick': '不应提交昵称',
           }, cookies: inBody ? [] : ['udb_uid=202; Domain=.huya.com; Path=/']);
       h.resetJournal();
@@ -554,8 +559,8 @@ void main() {
     h.harvest = (_) async =>
         HuyaCookieJar.restore('udb_uid=101; yyuid=9002; fixture=x');
     h.reply =
-        (_) async => _json({'isLogined': true, 'udb_uid': 101, 'yyuid': 9003});
-    expect(await service.recoverSession(), isTrue);
+        (_) async => _json({'isLogined': true, 'uid': 101, 'yyuid': 9003});
+    await service.harvestCookie();
     expect(service.uid, '101');
     expect(HuyaAccountService.parseCookieMap(service.cookie)['yyuid'], '9002');
   });
@@ -743,8 +748,15 @@ void main() {
     final service = h.create();
     await service.setCookie('udb_uid=101; fixture=old');
     final gate = Completer<HuyaCookieJar?>();
-    h.harvest = (_) => gate.future;
+    final entered = Completer<void>();
+    h.reply = (_) async => _json({'isLogined': false});
+    h.harvest = (_) {
+      entered.complete();
+      return gate.future;
+    };
     final recovering = service.recoverSession();
+    await entered.future;
+    expect(h.requests, 1);
     await service.setCookie('udb_uid=202; fixture=new');
     final stored = Map<String, Object?>.from(h.storage);
     h.resetJournal();
@@ -752,7 +764,7 @@ void main() {
     expect(await recovering, isFalse);
     expect(service.uid, '202');
     expect(service.logined.value, isTrue);
-    expect(h.requests, 0);
+    expect(h.requests, 1);
     expect(h.storage, stored);
     expect(h.writes, isEmpty);
     expect(h.published, isEmpty);
@@ -871,6 +883,136 @@ void main() {
     ]) {
       expect(text, isNot(contains(secret)));
     }
+  });
+
+  test('恢复先验证当前App会话，不用同账号旧网页会话判失效', () async {
+    final h = _Harness();
+    final service = h.create();
+    addTearDown(service.onClose);
+    await service.setCookie('udb_uid=101; fixture=app-fresh');
+    h.harvest =
+        (_) async => HuyaCookieJar.restore('udb_uid=101; fixture=web-stale');
+    final sent = <String>[];
+    h.reply = (request) async {
+      final header = request.headers['cookie']?.toString() ?? '';
+      sent.add(header);
+      return _json({'isLogined': header.contains('fixture=app-fresh')});
+    };
+    expect(await service.recoverSession(), isTrue);
+    expect(sent, hasLength(1));
+    expect(sent.single, contains('fixture=app-fresh'));
+    expect(h.harvests, 0);
+    expect(service.logined.value, isTrue);
+    expect(service.cookie, contains('fixture=app-fresh'));
+    expect(h.storage[LocalStorageService.kHuyaCookie],
+        contains('fixture=app-fresh'));
+  });
+
+  test('短信新登录自动恢复优先确认新凭据，不校验旧网页候选', () async {
+    final h = _Harness();
+    h.harvest =
+        (_) async => HuyaCookieJar.restore('udb_uid=101; fixture=web-stale');
+    final sent = <String>[];
+    h.reply = (request) async {
+      final header = request.headers['cookie']?.toString() ?? '';
+      sent.add(header);
+      return _json({'isLogined': header.contains('fixture=sms-fresh')});
+    };
+    final service = h.create(automaticChecks: true);
+    addTearDown(service.onClose);
+    final saved =
+        service.setCookie('udb_uid=101; fixture=sms-fresh', freshLogin: true);
+    final recovered = service.recoverSession();
+    await saved;
+    expect(await recovered, isTrue);
+    expect(sent, hasLength(1));
+    expect(sent.single, contains('fixture=sms-fresh'));
+    expect(h.harvests, 0);
+    expect(service.cookie, contains('fixture=sms-fresh'));
+    expect(h.storage[LocalStorageService.kHuyaCookie],
+        contains('fixture=sms-fresh'));
+  });
+
+  test('主站检查使用官方入口并解析同身份JSONP响应', () async {
+    final h = _Harness();
+    final service = h.create();
+    addTearDown(service.onClose);
+    await service.setCookie('udb_uid=101; fixture=accepted');
+    h.reply = (request) async {
+      expect(request.uri.host, 'l.huya.com');
+      expect(request.uri.queryParameters['m'], 'HuyaLogin');
+      expect(request.uri.queryParameters['do'], 'checkLogin');
+      expect(request.uri.queryParameters['callback'], 'simpleLiveHuya');
+      return ResponseBody.fromString(
+          'simpleLiveHuya({"isLogined":true,"uid":101,"userNick":"主站昵称"});',
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['application/javascript']
+          });
+    };
+    h.resetJournal();
+    expect(await service.recoverSession(), isTrue);
+    expect(h.requests, 1);
+    expect(h.harvests, 0);
+    expect(service.nickname, '主站昵称');
+    expect(h.published, hasLength(1));
+  });
+
+  test('主站true但缺失或冲突uid不发布候选也不误标失效', () async {
+    for (final bodyUid in [null, '', 202]) {
+      final h = _Harness();
+      final service = h.create();
+      addTearDown(service.onClose);
+      await service.setCookie('udb_uid=101; fixture=accepted');
+      final saved = Map<String, Object?>.from(h.storage);
+      h.reply = (_) async => _json({
+            'isLogined': true,
+            'uid': bodyUid,
+            'userNick': '不能发布',
+          }, cookies: [
+            'fixture=unverified; Domain=.huya.com; Path=/'
+          ]);
+      h.resetJournal();
+      expect(await service.recoverSession(), isFalse);
+      expect(service.logined.value, isTrue);
+      expect(service.cookie, contains('fixture=accepted'));
+      expect(h.storage, saved);
+      expect(h.published, isEmpty);
+      expect(h.writes, isEmpty);
+      expect(h.expired, 0);
+    }
+  });
+
+  test('主站非布尔登录标记保持未知，不采用网页端真值兜底', () async {
+    for (final state in [1, 'true', 'false', null]) {
+      final h = _Harness();
+      final service = h.create();
+      addTearDown(service.onClose);
+      await service.setCookie('udb_uid=101; fixture=accepted');
+      final saved = Map<String, Object?>.from(h.storage);
+      h.reply = (_) async => _json({'isLogined': state, 'uid': 101});
+      h.resetJournal();
+      expect(await service.recoverSession(), isFalse);
+      expect(service.logined.value, isTrue);
+      expect(h.storage, saved);
+      expect(h.writes, isEmpty);
+      expect(h.published, isEmpty);
+      expect(h.harvests, 0);
+    }
+  });
+
+  test('主站匿名false与uid零在恢复复验后才确认失效', () async {
+    final h = _Harness();
+    final service = h.create();
+    addTearDown(service.onClose);
+    await service.setCookie('udb_uid=101; fixture=accepted');
+    h.reply = (_) async => _json({'isLogined': false, 'uid': 0});
+    await service.checkSession();
+    expect(h.requests, 2);
+    expect(h.harvests, 1);
+    expect(service.logined.value, isFalse);
+    expect(service.cookie, contains('fixture=accepted'));
+    expect(h.expired, 1);
   });
 
   test('WebView 意外返回其它账号时拒绝覆盖', () async {

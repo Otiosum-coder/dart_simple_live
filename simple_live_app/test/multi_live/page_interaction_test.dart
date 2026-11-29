@@ -128,6 +128,21 @@ class FakeModel extends ChangeNotifier implements MultiLiveViewModel {
     notifyListeners();
   }
 
+  final reloads = <String, int>{};
+  final reloading = <String>{};
+
+  @override
+  bool isRoomReloading(String id) => reloading.contains(id);
+
+  @override
+  Future<void> reloadRoom(String id) async {
+    if (!reloading.add(id)) return;
+    reloads.update(id, (n) => n + 1, ifAbsent: () => 1);
+    notifyListeners();
+    reloading.remove(id);
+    notifyListeners();
+  }
+
   @override
   void selectRoom(String id) {
     selectedRoomId = id;
@@ -268,6 +283,29 @@ void main() {
     await roomMenu(tester, 'room0new', '关闭房间');
     expect(model.ids, ['room1']);
     expect(model.destroyed['room0new'], 1);
+  });
+  testWidgets('reload is first menu item and only reloads its own room',
+      (tester) async {
+    final model = FakeModel(2);
+    await mount(tester, model);
+    // 打开 room0 菜单，确认「重新加载房间」是该房间菜单的第一项。
+    await tester.tap(find.byKey(const ValueKey('room-menu:room0')));
+    await tester.pumpAndSettle();
+    final items = tester
+        .widgetList<PopupMenuItem<String>>(find.byType(PopupMenuItem<String>))
+        .toList();
+    expect(items.first.value, 'reload');
+    await tester.tap(find.text('重新加载房间'));
+    await tester.pumpAndSettle();
+    // 只重载目标房间，不重建 body、不换 id。
+    expect(model.reloads['room0'], 1);
+    expect(model.reloads['room1'], isNull);
+    expect(model.created.values, everyElement(1));
+    expect(model.destroyed, isEmpty);
+    // 重复点击不叠加（此处每次都是新一次触发，但每次只影响 room0）。
+    await roomMenu(tester, 'room1', '重新加载房间');
+    expect(model.reloads['room1'], 1);
+    expect(model.reloads['room0'], 1);
   });
   testWidgets('all six presets expose room count eligibility', (tester) async {
     for (var count = 2; count <= 4; count++) {

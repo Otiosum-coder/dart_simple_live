@@ -47,6 +47,7 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
   Future<void>? _shutdownFuture;
   bool _starting = true;
   bool _leaving = false;
+  bool _exitingFullscreen = false;
 
   @override
   void initState() {
@@ -207,6 +208,22 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
     }
   }
 
+  Future<void> _back() async {
+    if (_leaving || _exitingFullscreen) return;
+    if (_fullscreen.isFullscreen) {
+      _exitingFullscreen = true;
+      try {
+        await _fullscreen.exit();
+      } catch (_) {
+        if (mounted && !_leaving) _notice('退出整窗全屏失败，请重试');
+      } finally {
+        _exitingFullscreen = false;
+      }
+      return;
+    }
+    await _leave();
+  }
+
   Future<void> _leave() async {
     if (_leaving) return;
     final navigator = Navigator.of(context);
@@ -265,7 +282,7 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
           return PopScope<Object?>(
             canPop: false,
             onPopInvokedWithResult: (didPop, _) {
-              if (!didPop && !wasMaximized) unawaited(_leave());
+              if (!didPop && !wasMaximized) unawaited(_back());
             },
             child: _starting || _leaving
                 ? Scaffold(

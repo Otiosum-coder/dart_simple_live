@@ -92,11 +92,10 @@ class _DanmakuScreenState extends State<DanmakuScreen>
     });
   }
 
+  final _emojiFrames = ValueNotifier<int>(0);
   late final _emojiImageCache = EmojiImageCache(
     onChanged: () {
-      if (mounted) {
-        setState(() {});
-      }
+      if (mounted) _emojiFrames.value++;
     },
   );
 
@@ -161,6 +160,7 @@ class _DanmakuScreenState extends State<DanmakuScreen>
     _animationController.dispose();
     _staticAnimationController.dispose();
     _emojiImageCache.dispose();
+    _emojiFrames.dispose();
     _stopwatch.stop();
     super.dispose();
   }
@@ -325,6 +325,7 @@ class _DanmakuScreenState extends State<DanmakuScreen>
         _running = false;
         _controller.running = false;
       });
+      _emojiImageCache.setPaused(true);
       if (_animationController.isAnimating) {
         _animationController.stop();
       }
@@ -344,6 +345,7 @@ class _DanmakuScreenState extends State<DanmakuScreen>
         _running = true;
         _controller.running = true;
       });
+      _emojiImageCache.setPaused(false);
       if (!_animationController.isAnimating) {
         _animationController.repeat();
         // 重启计时器
@@ -579,7 +581,8 @@ class _DanmakuScreenState extends State<DanmakuScreen>
                 children: [
                   RepaintBoundary(
                     child: AnimatedBuilder(
-                      animation: _animationController,
+                      animation: Listenable.merge(
+                          [_animationController, _emojiFrames]),
                       builder: (context, child) {
                         return CustomPaint(
                           painter: ScrollDanmakuPainter(
@@ -602,7 +605,8 @@ class _DanmakuScreenState extends State<DanmakuScreen>
                   ),
                   RepaintBoundary(
                     child: AnimatedBuilder(
-                      animation: _staticAnimationController,
+                      animation: Listenable.merge(
+                          [_staticAnimationController, _emojiFrames]),
                       builder: (context, child) {
                         return CustomPaint(
                           painter: StaticDanmakuPainter(

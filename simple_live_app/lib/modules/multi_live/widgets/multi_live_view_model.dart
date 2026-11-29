@@ -14,6 +14,10 @@ abstract class MultiLiveViewModel implements Listenable {
   WidgetBuilder? get selectedRoomChatBuilder;
   Future<void> addRoom();
   Future<void> replaceRoom(String id);
+  /// 仅重载该房间（复用同一 session 与播放器），不重建会话或重置房间设置。
+  Future<void> reloadRoom(String id);
+  /// 该房间是否正在重载中，用于禁用重复触发与展示进行态。
+  bool isRoomReloading(String id);
   Future<void> closeRoom(String id);
   Future<void> setVolume(String id, double volume);
   Future<void> toggleMute(String id);
@@ -36,7 +40,9 @@ class MultiLiveTileData {
       required this.muted,
       required this.danmakuVisible,
       required this.bodyBuilder,
-      this.settingsBuilder});
+      this.settingsBuilder,
+      this.reloading = false,
+      this.durationBuilder});
   final String id;
   final String title;
   final String subtitle;
@@ -48,5 +54,11 @@ class MultiLiveTileData {
   /// own session; changing layout/selection never reconstructs this builder.
   final WidgetBuilder bodyBuilder;
   final WidgetBuilder? settingsBuilder;
+
+  /// 该房间是否正在重新加载。
+  final bool reloading;
+
+  /// 标题旁的开播时长展示（订阅该房间 liveDuration），为 null 时不显示。
+  final WidgetBuilder? durationBuilder;
   String get displayTitle => title.isEmpty ? id : title;
 }

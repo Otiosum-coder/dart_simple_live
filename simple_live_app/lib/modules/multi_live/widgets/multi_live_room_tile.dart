@@ -59,8 +59,10 @@ class MultiLiveRoomTile extends StatelessWidget {
                     color: selected
                         ? colors.primaryContainer
                         : colors.surfaceContainerHigh,
-                    child: Row(children: [
-                      Expanded(
+                    child: Stack(children: [
+                      Row(children: [
+                        Expanded(
+                          flex: 2,
                           child: Draggable<String>(
                         data: data.id,
                         feedback: Material(
@@ -128,6 +130,9 @@ class MultiLiveRoomTile extends StatelessWidget {
                           icon: const Icon(Remix.more_2_fill),
                           onSelected: (action) {
                             switch (action) {
+                              case 'reload':
+                                runMultiLiveAction(
+                                    context, () => model.reloadRoom(data.id));
                               case 'select':
                                 model.selectRoom(data.id);
                               case 'maximize':
@@ -147,6 +152,11 @@ class MultiLiveRoomTile extends StatelessWidget {
                             }
                           },
                           itemBuilder: (_) => [
+                            PopupMenuItem(
+                                value: 'reload',
+                                enabled: !data.reloading,
+                                child: Text(
+                                    data.reloading ? '重新加载中…' : '重新加载房间')),
                             const PopupMenuItem(
                                 value: 'select', child: Text('选择为聊天目标')),
                             PopupMenuItem(
@@ -169,6 +179,13 @@ class MultiLiveRoomTile extends StatelessWidget {
                                 value: 'close', child: Text('关闭房间')),
                           ],
                         ),
+                      ]),
+                      if (data.durationBuilder != null &&
+                          constraints.maxWidth >= 150)
+                        Positioned.fill(
+                            child: IgnorePointer(
+                                child: Center(
+                                    child: data.durationBuilder!(context)))),
                     ]),
                   )),
               Expanded(child: ClipRect(child: body)),

@@ -624,6 +624,11 @@ void main() {
     expect(harness.window.closed, 0);
     exit.complete();
     await tester.pumpAndSettle();
+    expect(find.byType(MultiLiveRoute), findsOneWidget);
+    expect(harness.window.fullscreen, isFalse);
+    expect(harness.window.closed, 0);
+    expect(harness.drivers['1']!.closed, isFalse);
+    await harness.tap(find.byType(BackButton));
     expect(find.byType(MultiLiveRoute), findsNothing);
     expect(harness.window.transitions, [true, false, true, false]);
     expect(harness.window.bounds, original);

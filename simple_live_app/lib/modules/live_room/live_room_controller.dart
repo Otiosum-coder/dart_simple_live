@@ -323,6 +323,15 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     loadData();
   }
 
+  /// 可等待的同房间重载：副作用与 [refreshRoom] 一致，返回 [loadData] 完成信号，
+  /// 供多直播间展示进行态、去重并感知失败，而不重建播放器/会话。
+  Future<void> reloadRoomData() async {
+    if (isClosed || _roomClosing) return;
+    if (!_retainSuperChatHistory) superChats.clear();
+    liveDanmaku.stop();
+    await loadData();
+  }
+
   /// 聊天栏始终滚动到底部
   bool _chatScrollScheduled = false;
 
@@ -980,6 +989,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// WebSocket准备就绪
   void onWSReady() {
     addSysMsg("弹幕服务器连接正常");
+    // 斗鱼的当前队列可补上连接前或断线时仍在展示的高能留言。
+    if (_retainSuperChatHistory) getSuperChatMessage();
   }
 
   int _roomLoadGeneration = 0;
@@ -1512,15 +1523,26 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
   }
 
+  int? _superChatLoadGeneration;
+  int? _superChatReloadGeneration;
+
   /// 读取SC
   void getSuperChatMessage() async {
     final generation = _roomLoadGeneration;
+    final requestedRoomId = detail.value?.roomId;
+    if (isClosed || _roomClosing || requestedRoomId == null) return;
+    if (_superChatLoadGeneration == generation) {
+      _superChatReloadGeneration = generation;
+      return;
+    }
+    final requestedSite = site;
+    _superChatLoadGeneration = generation;
+    _superChatReloadGeneration = null;
     try {
-      var sc =
-          await site.liveSite.getSuperChatMessage(roomId: detail.value!.roomId);
+      final sc = await requestedSite.liveSite
+          .getSuperChatMessage(roomId: requestedRoomId);
       if (isClosed || _roomClosing || generation != _roomLoadGeneration) return;
-      // 进房时把「B站 上还在展示期」的 SC 也放进画面，
-      // 时长取剩余时间与 15 秒的较小值（已到期的不加，避免负数）
+      // 当前队列与实时消息合并去重；有效卡片只按剩余时间展示浮层。
       var now = DateTime.now().millisecondsSinceEpoch;
       for (var item in sc) {
         if (!_addSuperChat(item)) continue;
@@ -1536,8 +1558,22 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
     } catch (e) {
       if (isClosed || generation != _roomLoadGeneration) return;
+      // 高能留言队列补取仅为尽力而为：接口常返回“系统繁忙”等业务错误，
+      // 属可恢复降级，只记日志、不打扰用户；实时 SC 走弹幕 WebSocket，不受影响。
       Log.logPrint(e);
-      addSysMsg("SC读取失败");
+    } finally {
+      // 旧房间请求结束时不能清掉新房间的加载标记。
+      if (_superChatLoadGeneration == generation) {
+        _superChatLoadGeneration = null;
+        final reload = _superChatReloadGeneration == generation;
+        _superChatReloadGeneration = null;
+        if (reload &&
+            !isClosed &&
+            !_roomClosing &&
+            generation == _roomLoadGeneration) {
+          getSuperChatMessage();
+        }
+      }
     }
   }
 
@@ -2119,29 +2155,31 @@ ${error?.stackTrace}''');
 
   // 用于启动开播时长计算和更新的函数
   void startLiveDurationTimer() {
-    // 如果不是直播状态或者 showTime 为空，则不启动定时器
+    // 未开播或缺少开播时间时，无法得知真实已播时长，显示为未知而非 00:00:00。
     if (!(detail.value?.status ?? false) || detail.value?.showTime == null) {
-      liveDuration.value = "00:00:00"; // 未开播时显示 00:00:00
+      liveDuration.value = "--:--:--";
       _liveDurationTimer?.cancel();
       return;
     }
 
     try {
-      int startTimeStamp = int.parse(detail.value!.showTime!);
+      final startTimeStamp = int.parse(detail.value!.showTime!);
+      String formatDuration() {
+        final currentTimeStamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final durationInSeconds = currentTimeStamp - startTimeStamp;
+        final hours = durationInSeconds ~/ 3600;
+        final minutes = (durationInSeconds % 3600) ~/ 60;
+        final seconds = durationInSeconds % 60;
+        return '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+      }
+
       // 取消之前的定时器
       _liveDurationTimer?.cancel();
+      // 立即写入一次，避免首秒前停留在旧值/占位值。
+      liveDuration.value = formatDuration();
       // 创建新的定时器，每秒更新一次
       _liveDurationTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-        int currentTimeStamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        int durationInSeconds = currentTimeStamp - startTimeStamp;
-
-        int hours = durationInSeconds ~/ 3600;
-        int minutes = (durationInSeconds % 3600) ~/ 60;
-        int seconds = durationInSeconds % 60;
-
-        String formattedDuration =
-            '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
-        liveDuration.value = formattedDuration;
+        liveDuration.value = formatDuration();
       });
     } catch (e) {
       liveDuration.value = "--:--:--"; // 错误时显示 --:--:--

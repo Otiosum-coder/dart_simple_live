@@ -158,6 +158,8 @@ void main() {
     final cached = cache.images['a']!;
     expect(first.debugDisposed, isTrue);
     expect(cached.debugDisposed, isFalse);
+    expect(source.listeners.length, 1);
+    cache.retainUrls([]);
     expect(source.listeners, isEmpty);
     expect(changes, 1);
     cache.dispose();
@@ -183,6 +185,82 @@ void main() {
     expect(source.listeners, isEmpty);
     expect(cache.images, isEmpty);
     expect(changes, 0);
+  });
+
+  test('active animated emoji replaces frames and releases the previous image',
+      () async {
+    final source = _Source();
+    var changes = 0;
+    final cache = EmojiImageCache(
+      resolveImage: (_) => source.stream,
+      onChanged: () => changes++,
+    );
+    addTearDown(cache.dispose);
+    cache.retainUrls(['animated.gif', 'animated.gif']);
+    source.emit(await _image());
+    final first = cache.images['animated.gif']!;
+    source.emit(await _image(8));
+    expect(cache.images['animated.gif']!.width, 8);
+    expect(first.debugDisposed, isTrue);
+    expect(cache.images.length, 1);
+    expect(cache.estimatedBytes, 256);
+    expect(changes, 2);
+    expect(source.listeners.length, 1);
+  });
+
+  test('off-screen emoji stops frames and resumes its stream when reused',
+      () async {
+    final source = _Source();
+    var resolutions = 0;
+    final cache = EmojiImageCache(resolveImage: (_) {
+      resolutions++;
+      return source.stream;
+    });
+    addTearDown(cache.dispose);
+    cache.retainUrls(['animated.gif']);
+    source.emit(await _image());
+    final first = cache.images['animated.gif']!;
+    final staleListener = source.lastListener!;
+    cache.retainUrls([]);
+    expect(source.listeners, isEmpty);
+    expect(first.debugDisposed, isFalse);
+    cache.retainUrls(['animated.gif']);
+    expect(resolutions, 2);
+    final staleFrame = await _image(16);
+    staleListener.onImage(ImageInfo(image: staleFrame), false);
+    expect(staleFrame.debugDisposed, isTrue);
+    expect(cache.images['animated.gif'], same(first));
+    expect(source.listeners.length, 1);
+    source.emit(await _image(8));
+    expect(cache.images['animated.gif']!.width, 8);
+    expect(first.debugDisposed, isTrue);
+  });
+
+  test('pause freezes the current frame and resume restarts only active images',
+      () async {
+    final sources = <String, _Source>{};
+    final cache = EmojiImageCache(
+      resolveImage: (url) => sources.putIfAbsent(url, _Source.new).stream,
+    );
+    addTearDown(cache.dispose);
+    cache.retainUrls(['a', 'b']);
+    sources['a']!.emit(await _image());
+    final frame = cache.images['a']!;
+    final staleListener = sources['a']!.lastListener!;
+    cache.setPaused(true);
+    expect(sources['a']!.listeners, isEmpty);
+    expect(sources['b']!.listeners, isEmpty);
+    final late = await _image(16);
+    staleListener.onImage(ImageInfo(image: late), false);
+    expect(late.debugDisposed, isTrue);
+    expect(cache.images['a'], same(frame));
+    cache.retainUrls(['a']);
+    cache.setPaused(false);
+    expect(sources['a']!.listeners.length, 1);
+    expect(sources['b']!.listeners, isEmpty);
+    sources['a']!.emit(await _image(8));
+    expect(cache.images['a']!.width, 8);
+    expect(frame.debugDisposed, isTrue);
   });
 
   test('failed requests detach and can be retried', () async {

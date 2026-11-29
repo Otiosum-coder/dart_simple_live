@@ -21,9 +21,10 @@ class EmojiImageCache {
   final VoidCallback? onChanged;
   final ImageStream Function(String) _resolveImage;
   final _images = <String, ui.Image>{};
-  final _pending = <String, _PendingEmojiImage>{};
+  final _subscriptions = <String, _EmojiImageSubscription>{};
   Set<String> _activeUrls = {};
   bool _disposed = false;
+  bool _paused = false;
   int _estimatedBytes = 0;
 
   late final Map<String, ui.Image> images = UnmodifiableMapView(_images);
@@ -43,7 +44,7 @@ class EmojiImageCache {
       return;
     }
     _activeUrls = urls.where((url) => url.isNotEmpty).toSet();
-    for (final request in _pending.values.toList()) {
+    for (final request in _subscriptions.values.toList()) {
       if (!_activeUrls.contains(request.url)) {
         _finish(request);
       }
@@ -56,9 +57,22 @@ class EmojiImageCache {
     }
     _trimInactive();
     for (final url in _activeUrls) {
-      if (!_images.containsKey(url) && !_pending.containsKey(url)) {
+      if (!_paused && !_subscriptions.containsKey(url)) {
         _load(url);
       }
+    }
+  }
+
+  /// Freeze frames while the danmaku screen is paused without evicting them.
+  void setPaused(bool paused) {
+    if (_disposed || _paused == paused) return;
+    _paused = paused;
+    if (paused) {
+      for (final request in _subscriptions.values.toList()) {
+        _finish(request);
+      }
+    } else {
+      retainUrls(_activeUrls);
     }
   }
 
@@ -69,23 +83,29 @@ class EmojiImageCache {
     } catch (_) {
       return;
     }
-    final request = _PendingEmojiImage(url, stream);
+    final request = _EmojiImageSubscription(url, stream);
     request.listener = ImageStreamListener(
       (info, _) {
         var added = false;
         try {
           if (!_disposed &&
-              identical(_pending[url], request) &&
+              !_paused &&
+              identical(_subscriptions[url], request) &&
               _activeUrls.contains(url)) {
             // ImageInfo belongs to this callback; keep our own native handle.
             final image = info.image.clone();
+            final previous = _images[url];
             _images[url] = image;
             _estimatedBytes += image.width * image.height * 4;
+            if (previous != null) {
+              _estimatedBytes -= previous.width * previous.height * 4;
+              previous.dispose();
+            }
             added = true;
           }
         } finally {
           info.dispose();
-          _finish(request);
+          // Keep listening while visible: GIF/WebP streams deliver more frames.
         }
         if (added) {
           _trimInactive();
@@ -94,8 +114,8 @@ class EmojiImageCache {
       },
       onError: (_, __) => _finish(request),
     );
-    // Register before listening: cached ImageStreams can complete synchronously.
-    _pending[url] = request;
+    // Register before listening: cached ImageStreams can deliver their first frame synchronously.
+    _subscriptions[url] = request;
     try {
       stream.addListener(request.listener);
     } catch (_) {
@@ -103,13 +123,13 @@ class EmojiImageCache {
     }
   }
 
-  void _finish(_PendingEmojiImage request) {
+  void _finish(_EmojiImageSubscription request) {
     if (request.finished) {
       return;
     }
     request.finished = true;
-    if (identical(_pending[request.url], request)) {
-      _pending.remove(request.url);
+    if (identical(_subscriptions[request.url], request)) {
+      _subscriptions.remove(request.url);
     }
     request.stream.removeListener(request.listener);
   }
@@ -137,7 +157,7 @@ class EmojiImageCache {
       return;
     }
     _disposed = true;
-    for (final request in _pending.values.toList()) {
+    for (final request in _subscriptions.values.toList()) {
       _finish(request);
     }
     for (final image in _images.values) {
@@ -149,8 +169,8 @@ class EmojiImageCache {
   }
 }
 
-class _PendingEmojiImage {
-  _PendingEmojiImage(this.url, this.stream);
+class _EmojiImageSubscription {
+  _EmojiImageSubscription(this.url, this.stream);
 
   final String url;
   final ImageStream stream;

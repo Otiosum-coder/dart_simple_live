@@ -11,3 +11,12 @@ run_windows.ps1
 # Android 构建产物（上游误提交，含本地路径）
 simple_live_app/android/build/
 
+
+# 本地工具/交接/临时日志（不提交）
+.dsh/
+.agent-teams/
+*.log
+.tmp_build_*.log
+hs_err_pid*.log
+simple_live_app/simple_live_app/
+.pat_analysis_cache/

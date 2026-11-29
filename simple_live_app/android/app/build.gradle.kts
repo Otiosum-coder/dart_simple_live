@@ -41,6 +41,7 @@ android {
         versionName = flutter.versionName
     }
 
+
     signingConfigs {
         // 没有 android/key.properties（本地开发、或 CI 未配置签名 secrets）时不注册 release 签名，
         // 构建照常进行（退回默认 debug 签名），不会因为 as String 抛 null 崩溃。

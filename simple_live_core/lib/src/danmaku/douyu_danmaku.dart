@@ -160,6 +160,15 @@ typedef DouyuSenderSocketFactory =
       required void Function(String) onClose,
     });
 
+/// GS 房间归属只对一次 loginreq 有效，不随发送连接的登录态复用。
+class _DouyuScRoomContext {
+  _DouyuScRoomContext(this.roomId);
+
+  final String roomId;
+  bool confirmed = false;
+  bool contradicted = false;
+}
+
 class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   /// [voiceDedupNow] 可注入单调递增的时间，默认使用 Stopwatch，避免系统校时影响去重。
   /// [voiceNow] 仅用于 SC 接收时间与缺省截止时间，测试可注入固定时钟。
@@ -185,6 +194,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
 
   bool _senderActive = true;
   int _senderGeneration = 0;
+  _DouyuScRoomContext? _senderScRoom;
   bool get senderActive => _senderActive;
   bool _ownsSender(int generation) =>
       !_stopped && _senderActive && generation == _senderGeneration;
@@ -198,6 +208,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
 
   void _invalidateSender() {
     _senderGeneration++;
+    _senderScRoom = null;
     _senderPackets.clear();
     final socket = _senderSocket;
     _senderSocket = null;
@@ -492,6 +503,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       _senderSocket = null;
     }
     if (_senderSocket == null) {
+      _senderScRoom = null;
       _senderPackets.clear();
       late final WebScoketUtils socket;
       bool owns() =>
@@ -520,13 +532,17 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
         },
         onReconnect: () {
           if (owns()) {
+            _senderScRoom = null;
             _senderReady = false;
           } else {
             socket.close();
           }
         },
         onClose: (e) {
-          if (owns()) _senderReady = false;
+          if (owns()) {
+            _senderScRoom = null;
+            _senderReady = false;
+          }
         },
       );
       _senderSocket = socket;
@@ -556,6 +572,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   void _loginSender() {
     if (!_ownsSender(_senderGeneration)) return;
     var args = danmakuArgs;
+    _senderScRoom = _DouyuScRoomContext(args.roomId);
     var rt = _nowSec.toString();
     var vk = md5.convert(utf8.encode(rt + _vkSecret + args.devid)).toString();
     _senderSocket?.sendMessage(
@@ -654,7 +671,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     }
   }
 
-  /// 解析发送连接的下行包（loginres / keeplive / chatres / error）
+  /// 解析 GS 下行包：发送回执，以及网页高能队列使用的 SC。
   void _decodeSenderMessage(List<int> data) {
     final generation = _senderGeneration;
     final socket = _senderSocket;
@@ -689,6 +706,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
           login.complete();
         }
         if (!_senderReady) {
+          _senderScRoom = null;
           // 登录态无效（过期或被其它设备接管）
           const msg = "斗鱼登录已在其它设备失效（被接管），请重新登录斗鱼";
           _chatresCompleter?.complete(msg);
@@ -718,6 +736,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
             ? "斗鱼登录已过期，请重新登录斗鱼"
             : "斗鱼发送连接出错${code.isEmpty ? "" : "（$code）"}";
         _senderReady = false;
+        _senderScRoom = null;
         // 被顶号（59/51）后这条连接已经废了，主动释放，下次发送直接重建
         if (code == "59" || code == "51") {
           try {
@@ -734,6 +753,36 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
         _chatresCompleter?.complete(msg);
         _chatresCompleter = null;
         return;
+      }
+      final context = _senderScRoom;
+      if (context == null ||
+          context.roomId.isEmpty ||
+          context.roomId != danmakuArgs.roomId) {
+        return;
+      }
+      if (type == "setmsggroup") {
+        final roomId = jsonData["rid"]?.toString() ?? "";
+        if (roomId == context.roomId && !context.contradicted) {
+          context.confirmed = true;
+        } else if (roomId.isNotEmpty && roomId != context.roomId) {
+          // 只撤销无房间号消息的归属；显式带当前 rid 的广播仍可独立校验。
+          context.confirmed = false;
+          context.contradicted = true;
+        }
+      } else if (type == "comm_chatmsg") {
+        _handleCommChatMsg(jsonData);
+      } else if (type == "voice_trlt" && context.confirmed) {
+        final generation = _senderGeneration;
+        final socket = _senderSocket;
+        _handleVoiceTrlt(
+          jsonData,
+          allowInitial: true,
+          owns: () =>
+              _ownsSender(generation) &&
+              identical(socket, _senderSocket) &&
+              identical(context, _senderScRoom) &&
+              context.roomId == danmakuArgs.roomId,
+        );
       }
     } catch (e) {
       CoreLog.error(e);
@@ -936,21 +985,28 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   ///   `price`/`realPrice` 单位分（3000 = 30 元）、`stime` 停留秒数、
   ///   `etimeV2` 过期时间戳、`uid`、`vocUrl` 语音文件、`vocNickUrl` 昵称语音、`isVoc`、`mf`
   /// * 坑：STT 解码后 URL 里的 `//` 会被拆成数组（`["https:", "host/path"]`），要拼回去
-  void _handleVoiceTrlt(Map<dynamic, dynamic> jsonData) {
+  void _handleVoiceTrlt(
+    Map<dynamic, dynamic> jsonData, {
+    bool allowInitial = false,
+    bool Function()? owns,
+  }) {
     try {
       final mtype = int.tryParse(jsonData["mtype"]?.toString() ?? "") ?? 2;
-      // 全量没有可靠房间归属，不能用作历史补拉；移除消息也不新增卡片。
-      if (mtype != 2 || !_matchesVoiceRoom(jsonData)) return;
+      // BS 全量没有可靠房间归属；只有已确认房间的 GS 登录可以补录初始队列。
+      if ((mtype != 2 && !(allowInitial && mtype == 1)) ||
+          !_matchesVoiceRoom(jsonData)) {
+        return;
+      }
       final items = _decodeVoiceList(jsonData["list"]);
       for (final item in items) {
+        if (owns != null && !owns()) break;
         final map = _decodeVoiceItem(item);
         if (map == null || !_matchesVoiceRoom(map)) {
           continue;
         }
         final vrid = map["vrId"]?.toString() ?? "";
         final price = _voicePriceYuan(map);
-        // 兜底：万一某条付费留言没有 comm_chatmsg（房间广播），用增量下发补一张卡。
-        // 注意 voice_trlt 不带 rid，进房全量（mtype=1）可能包含别的房间，只认增量。
+        // 与 comm_chatmsg 共用出口，免费高能和只在队列出现的留言都按 ID 保留。
         final endTime = _voiceEndTime(map);
         // price=0 是「免费高能弹幕」（平台送的自由留言），同样要出卡，
         // 之前用 price > 0 把免费的整条静默丢掉了。
@@ -1042,14 +1098,46 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     int? color,
     required String source,
   }) {
-    if (text.trim().isEmpty) {
-      return;
-    }
+    final sc = _createVoiceCard(
+      id: id,
+      userName: userName,
+      face: face,
+      text: text,
+      price: price,
+      seconds: seconds,
+      expiresAt: expiresAt,
+      color: color,
+    );
+    if (sc == null) return;
+    // 完成来源校验、正文校验和建卡后再占用 ID，避免无效消息挡住后续有效报文。
+    if (id.isNotEmpty && !_rememberVoiceId(id)) return;
+    onMessage?.call(
+      LiveMessage(
+        type: LiveMessageType.superChat,
+        userName: sc.userName,
+        message: sc.message,
+        color: LiveMessageColor.white,
+        data: sc,
+      ),
+    );
+  }
+
+  LiveSuperChatMessage? _createVoiceCard({
+    required String id,
+    required String userName,
+    required String face,
+    required String text,
+    required int price,
+    int seconds = 60,
+    DateTime? expiresAt,
+    int? color,
+  }) {
+    if (text.trim().isEmpty) return null;
     final colors = _voiceScColors(price, color: color);
     final now = _voiceNow();
     final endTime =
         expiresAt ?? now.add(Duration(seconds: seconds <= 0 ? 60 : seconds));
-    final sc = LiveSuperChatMessage(
+    return LiveSuperChatMessage(
       id: id,
       userName: userName.trim().isEmpty ? "神秘人" : userName.trim(),
       face: face,
@@ -1059,19 +1147,6 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       endTime: endTime,
       backgroundColor: colors.header,
       backgroundBottomColor: colors.body,
-    );
-    // 完成来源校验、正文校验和建卡后再占用 ID，避免无效消息挡住后续有效报文。
-    if (id.isNotEmpty && !_rememberVoiceId(id)) {
-      return;
-    }
-    onMessage?.call(
-      LiveMessage(
-        type: LiveMessageType.superChat,
-        userName: sc.userName,
-        message: sc.message,
-        color: LiveMessageColor.white,
-        data: sc,
-      ),
     );
   }
 
@@ -1087,6 +1162,40 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     }
     final url = "https://apic.douyucdn.cn/upload/$path";
     return path.contains(".") ? url : "${url}_big.jpg";
+  }
+
+  /// 官网 queryQueue 按 rid 返回当前高能队列；字段名与实时下发不同。
+  /// 队列与实时消息共用平台 ID，由房间控制器合并去重。
+  List<LiveSuperChatMessage> parseSuperChatQueue(dynamic raw) {
+    final cards = <LiveSuperChatMessage>[];
+    final ids = <String>{};
+    for (final item in _decodeVoiceList(raw)) {
+      try {
+        final map = _decodeVoiceItem(item);
+        if (map == null || !_matchesVoiceRoom(map)) continue;
+        final id = (map["voiceRecordId"] ?? map["vrId"])?.toString() ?? "";
+        if (id.isEmpty || ids.contains(id)) continue;
+        final card = _createVoiceCard(
+          id: id,
+          userName: _voiceUserName(map),
+          face: _voiceFace(map),
+          text: map["content"]?.toString() ?? "",
+          price: _voicePriceYuan(map),
+          expiresAt: _voiceEndTime({
+            ...map,
+            "etimeV2": map["expireV2At"] ?? map["etimeV2"],
+            "stime": map["hoverTime"] ?? map["stime"],
+          }),
+        );
+        if (card == null) continue;
+        ids.add(id);
+        cards.add(card);
+      } catch (e) {
+        // 单条损坏不应阻断整个队列。
+        CoreLog.error(e);
+      }
+    }
+    return cards;
   }
 
   /// voice_trlt 的 list 是「字符串套字符串」，最多解两层
@@ -1106,6 +1215,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
         }
       }
     }
+    if (value is Map) return [value];
     return value is List ? value : [];
   }
 
