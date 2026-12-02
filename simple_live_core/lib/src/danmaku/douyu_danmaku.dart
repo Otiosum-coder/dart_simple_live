@@ -652,22 +652,25 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     _hbIts = 0;
   }
 
-  /// 把聊天回执错误码翻译成人话
+  /// 把聊天回执错误码翻译成人话（先讲原因，再附错误码便于排查）
   String _chatresErrorText(int res) {
     switch (res) {
       case 356:
         // 服务端明确拒绝这条内容/账号被限流；App 层会按「结果不确定」静默处理
-        return "斗鱼限流（res=356），这条可能没上屏";
+        return "发送失败：发言太快被斗鱼限流，这条可能没上屏，稍等几秒再发（错误码 356）";
       case 1:
-        return "发送失败：需要登录后发言（res=1）";
+        return "发送失败：需先登录斗鱼账号才能发言（错误码 1）";
       case 12:
-        return "发送失败：你已被禁言（res=12）";
+        return "发送失败：你已被禁言（错误码 12）";
       case 13:
-        return "发送失败：发言等级不足（res=13）";
+        return "发送失败：发言等级不足，需提升等级或粉丝牌后才能发言（错误码 13）";
+      case 5:
+        // 账号被全站/直播间禁言或发言受限，聊天服务器直接拒绝
+        return "发送失败：账号在本直播间或全站被禁言/发言受限，请到斗鱼客户端查看解禁时间（错误码 5）";
       case -1:
-        return "发送失败：发送超时或被平台限制";
+        return "发送失败：发送超时或被平台限制（错误码 -1）";
       default:
-        return "发送失败（res=$res）";
+        return "发送失败（错误码 $res），可能被平台限制，请稍后再试";
     }
   }
 

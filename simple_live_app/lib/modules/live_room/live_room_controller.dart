@@ -214,11 +214,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       // 界面据此判断"确实在播"：避免切线路失败时误显示未开播卡片
       playerPlaying.value = playing;
       if (playing) {
-        // 只有稳定播放超过 20 秒才重置断流退避计数：
-        // 否则「播 1 秒就断」也会把计数清零 → 永远用最短延迟重连 → 高频重连被 CDN 限流
+        // 只要有一次短时实际播放（约 5 秒）就重置断流退避计数：
+        // 主播「关播一下再重推」后能尽快恢复积极重连。
+        // 用 5 秒而不用 0 秒，仍能避免「播 1 秒就断」把计数清零 → 高频重连被 CDN 限流。
         if (_lastOpenTime != null &&
             DateTime.now().difference(_lastOpenTime!) >
-                const Duration(seconds: 20)) {
+                const Duration(seconds: 5)) {
           _streamEndReconnects = 0;
         }
         _reconnectToken += 1;
@@ -1293,6 +1294,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     // 每次重新拉流后都要重新应用「只播放声音」（切线路/清晰度会重置）
     await applyAudioOnly();
     _lastOpenTime = DateTime.now();
+    // 起播成功后（重新）启动画面卡死看门狗
+    if (!embedded) _startStallWatchdog();
+    // 起播成功说明已在播放，停掉关播开播轮询（若之前因关播在等）
+    _stopLiveWaitPoll();
   }
 
   /// 用当前线路重新起播（播放列表里只有当前线路一条，所以直接重建播放列表）
@@ -1323,6 +1328,149 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
   /// 重连互斥：防止 mediaEnd / mediaError / 看门狗 并发重复打开播放器
   bool _replaying = false;
+
+  /// 画面卡死看门狗。
+  ///
+  /// 主播「关播一下再重推」时，mpv 既不触发 completed 也不立刻 error，
+  /// 只静默停在缓冲 → mediaEnd / mediaError 都不跑 → 不会自动重连。
+  /// 这里每 _stallCheckInterval 检查一次，若「本该在播」却持续
+  /// _stallTimeout 没有实际播放，就主动触发一次重连（复用取流重连逻辑）。
+  Timer? _stallWatchdog;
+  DateTime? _stallSince; // 「本该在播但实际没在播」的起始时间
+  bool _stallReplaying = false; // 看门狗触发重连中，避免重复触发
+
+  static const Duration _stallCheckInterval = Duration(seconds: 3);
+  static const Duration _stallTimeout = Duration(seconds: 12);
+
+  /// 判断当前是否「用户仍在看这个房间、需监控画面」：未关闭、未在切线路重连、非 embedded。
+  /// 注意：这里**不再**要求 detail.status==true。主播关播时平台会返回 status=false，
+  /// 若仍以它为条件，看门狗会在关播期间永远跳过 → 关播再开播救不回来。
+  /// 是否「真的关了播」改由看门狗在触发时主动 getRoomDetail 复核判断（见 _triggerStallReconnect）。
+  bool get _shouldBePlaying =>
+      !isClosed &&
+      !_roomClosing &&
+      !playerClosing &&
+      !_replaying &&
+      !_stallReplaying;
+
+  void _startStallWatchdog() {
+    _stallWatchdog?.cancel();
+    _stallSince = null;
+    _stallWatchdog = Timer.periodic(_stallCheckInterval, (_) {
+      if (isClosed || _roomClosing || playerClosing) {
+        _stopStallWatchdog();
+        return;
+      }
+      if (!_shouldBePlaying) {
+        _stallSince = null;
+        return;
+      }
+      if (playerPlaying.value) {
+        _stallSince = null;
+        return;
+      }
+      final now = DateTime.now();
+      _stallSince ??= now;
+      if (now.difference(_stallSince!) < _stallTimeout) return;
+      Log.d("画面卡死看门狗：持续 ${_stallTimeout.inSeconds}s 未实际播放，复核直播状态");
+      _stallSince = null;
+      _triggerStallReconnect();
+    });
+  }
+
+  void _stopStallWatchdog() {
+    _stallWatchdog?.cancel();
+    _stallWatchdog = null;
+    _stallSince = null;
+  }
+
+  /// 看门狗触发的处置：先主动复核一次直播状态。
+  /// - 若平台判定主播已关播（status=false）：画面本来就不该有，进入「开播轮询」等待主播重新开播；
+  /// - 若仍在播但画面卡死：复用取流重连流程（换新地址重新起播）；
+  ///   仍失败则交给 mediaEnd 内既有的 20 秒切线路看门狗处理。
+  Future<void> _triggerStallReconnect() async {
+    if (isClosed || _roomClosing || _stallReplaying) return;
+    _stallReplaying = true;
+    final generation = _roomLoadGeneration;
+    try {
+      // 先复核直播状态：主播「关播一下再重推」时，播放器静默缓冲但平台已返回 status=false，
+      // 此时立刻重连只会拿到空地址/报错，应改为轮询等待其真正重新开播。
+      bool liveNow = _isDetailLive();
+      try {
+        final room = await site.liveSite.getRoomDetail(roomId: roomId);
+        if (isClosed || generation != _roomLoadGeneration) return;
+        detail.value = room;
+        liveNow = room.status;
+      } catch (e) {
+        Log.logPrint("看门狗复核直播状态失败：$e");
+      }
+      if (isClosed || generation != _roomLoadGeneration) return;
+      if (!liveNow) {
+        Log.d("画面卡死看门狗：平台显示主播已关播，进入开播轮询");
+        _startLiveWaitPoll();
+        return;
+      }
+      await player.pause();
+      if (isClosed || generation != _roomLoadGeneration) return;
+      await refreshUrlAndReplay();
+    } catch (e) {
+      Log.logPrint("看门狗重连异常：$e");
+    } finally {
+      _stallReplaying = false;
+      _stallSince = null;
+    }
+  }
+
+  /// detail 里记录的当前是否直播中（无 detail 时保守按 true，交给重连流程判断）
+  bool _isDetailLive() => detail.value?.status ?? true;
+
+  /// 关播后的开播轮询：主播临时关播再重推很常见，这里每隔 _liveWaitPollInterval
+  /// 拉一次房间详情，一旦 status 变回 true 就立刻重新取流起播。最多轮询
+  /// _liveWaitPollMax 次（约 10 分钟）后放弃，避免无限打扰；用户仍可手动刷新。
+  Timer? _liveWaitPoll;
+  static const Duration _liveWaitPollInterval = Duration(seconds: 18);
+  static const int _liveWaitPollMax = 34;
+  int _liveWaitPollCount = 0;
+
+  void _startLiveWaitPoll() {
+    if (embedded) return;
+    if (_liveWaitPoll != null) return; // 已在轮询
+    _liveWaitPollCount = 0;
+    Log.d("开始开播轮询：每 ${_liveWaitPollInterval.inSeconds}s 检查一次，最多 $_liveWaitPollMax 次");
+    _liveWaitPoll = Timer.periodic(_liveWaitPollInterval, (_) => _liveWaitPollTick());
+  }
+
+  void _stopLiveWaitPoll() {
+    _liveWaitPoll?.cancel();
+    _liveWaitPoll = null;
+    _liveWaitPollCount = 0;
+  }
+
+  Future<void> _liveWaitPollTick() async {
+    if (isClosed || _roomClosing) {
+      _stopLiveWaitPoll();
+      return;
+    }
+    _liveWaitPollCount += 1;
+    if (_liveWaitPollCount > _liveWaitPollMax) {
+      Log.d("开播轮询达到上限，停止（可手动刷新）");
+      _stopLiveWaitPoll();
+      return;
+    }
+    // 用户已切到别的房间/画质等触发重载：本次轮询作废
+    final generation = _roomLoadGeneration;
+    try {
+      final room = await site.liveSite.getRoomDetail(roomId: roomId);
+      if (isClosed || _roomClosing || generation != _roomLoadGeneration) return;
+      detail.value = room;
+      if (!room.status) return; // 还没开播，继续等
+      Log.d("开播轮询：主播已重新开播，立即恢复播放");
+      _stopLiveWaitPoll();
+      await refreshUrlAndReplay();
+    } catch (e) {
+      Log.logPrint("开播轮询异常：$e");
+    }
+  }
 
   @override
   void mediaEnd() async {
@@ -2102,6 +2250,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     currentLineInfo.value = "";
     audioLineIndex = null;
     _reconnectToken++;
+    _stopStallWatchdog();
+    _stopLiveWaitPoll();
     _liveDurationTimer?.cancel();
     onFullScreenStateReset();
 
@@ -2207,6 +2357,8 @@ ${error?.stackTrace}''');
     scrollController.dispose();
     autoExitTimer?.cancel();
     _liveDurationTimer?.cancel();
+    _stopStallWatchdog();
+    _stopLiveWaitPoll();
     superChats.clear();
     clearOverlaySuperChats();
     if (!embedded) BackgroundPlayback.stop();
