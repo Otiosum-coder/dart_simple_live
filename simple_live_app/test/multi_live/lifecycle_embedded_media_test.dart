@@ -26,6 +26,12 @@ class _TestPlatformPlayer extends PlatformPlayer {
   int plays = 0;
   int pauses = 0;
 
+  void emitVideoParams(VideoParams params) {
+    state = state.copyWith(
+        width: params.dw, height: params.dh, videoParams: params);
+    videoParamsController.add(params);
+  }
+
   @override
   Future<void> pause() async {
     pauses++;
@@ -81,6 +87,55 @@ Future<_TestRoom> _mount(WidgetTester tester, {bool autoPause = false}) async {
 }
 
 void main() {
+  testWidgets('natural aspect returns after a forced aspect without remounting',
+      (tester) async {
+    final room = await _mount(tester);
+    const decoded = VideoParams(w: 1920, h: 1080, dw: 1920, dh: 1080);
+    room.backend.emitVideoParams(decoded);
+    await tester.pump();
+    final state = tester.state<VideoState>(find.byType(Video));
+    final settings = AppSettingsController.instance;
+    for (final mode in [4, 0, 3, 2, 4, 1]) {
+      settings.scaleMode.value = mode;
+      await tester.pump();
+      await tester.pump();
+      expect(tester.state(find.byType(Video)), same(state));
+      expect(state.videoViewParametersNotifier.value.aspectRatio,
+          mode == 4 ? 4 / 3 : 16 / 9, reason: 'mode $mode');
+    }
+    room.backend.emitVideoParams(
+        const VideoParams(w: 1440, h: 1080, dw: 1440, dh: 1080));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.state(find.byType(Video)), same(state));
+    expect(state.videoViewParametersNotifier.value.aspectRatio, 4 / 3);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('embedded video follows normal player scaling without remounting',
+      (tester) async {
+    await _mount(tester);
+    final settings = AppSettingsController.instance;
+    final initialState = tester.state(find.byType(Video));
+    final initialController = tester.widget<Video>(find.byType(Video)).controller;
+    const expected = [
+      (BoxFit.contain, null),
+      (BoxFit.fill, null),
+      (BoxFit.cover, null),
+      (BoxFit.contain, 16 / 9),
+      (BoxFit.contain, 4 / 3),
+    ];
+    for (var mode = 0; mode < expected.length; mode++) {
+      settings.scaleMode.value = mode;
+      await tester.pump();
+      final video = tester.widget<Video>(find.byType(Video));
+      expect((video.fit, video.aspectRatio), expected[mode], reason: 'mode $mode');
+      expect(tester.state(find.byType(Video)), same(initialState));
+      expect(video.controller, same(initialController));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('embedded Video leaves wakelock to the shared app owner',
       (tester) async {
     await _mount(tester);

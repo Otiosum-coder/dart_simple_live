@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/multi_live/multi_live_controller.dart';
@@ -132,6 +133,10 @@ void main() {
   testWidgets(
       'first back restores split; route exits once after close and flush',
       (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (_) async => null);
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
     final written = Completer<void>();
     final h = _Harness(TargetPlatform.android,
         raw: snapshot(['a', 'b']).encode(), write: (_) => written.future);

@@ -6,8 +6,12 @@ import 'multi_live_room_tile.dart';
 
 /// Flat keyed children retain room elements even when their split ancestry changes.
 class MultiLiveViewport extends StatefulWidget {
-  const MultiLiveViewport({super.key, required this.model});
+  const MultiLiveViewport(
+      {super.key, required this.model, this.bareMaximized = false});
   final MultiLiveViewModel model;
+
+  /// Mobile landscape maximize renders the raw player only (no tile chrome).
+  final bool bareMaximized;
   @override
   State<MultiLiveViewport> createState() => _MultiLiveViewportState();
 }
@@ -28,8 +32,12 @@ class _MultiLiveViewportState extends State<MultiLiveViewport> {
         final ids = rooms.map((r) => r.id).toSet();
         _bodies.removeWhere((id, _) => !ids.contains(id));
         for (final room in rooms) {
+          // Keep the video element alive when it moves out of the tile shell.
           _bodies.putIfAbsent(
-              room.id, () => Builder(builder: room.bodyBuilder));
+              room.id,
+              () => KeyedSubtree(
+                  key: GlobalKey(debugLabel: 'multi-live-body:${room.id}'),
+                  child: Builder(builder: room.bodyBuilder)));
         }
         var layout = model.layout;
         if (!MultiLiveLayouts.validate(layout, ids)) {
@@ -63,8 +71,12 @@ class _MultiLiveViewportState extends State<MultiLiveViewport> {
                     offstage: maximized != null && maximized != room.id,
                     child: TickerMode(
                       enabled: maximized == null || maximized == room.id,
-                      child: MultiLiveRoomTile(
-                          model: model, data: room, body: _bodies[room.id]!),
+                      child: (widget.bareMaximized && maximized == room.id)
+                          ? ClipRect(child: _bodies[room.id]!)
+                          : MultiLiveRoomTile(
+                              model: model,
+                              data: room,
+                              body: _bodies[room.id]!),
                     ),
                   ),
                 ),

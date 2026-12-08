@@ -97,6 +97,8 @@ class MultiLiveWindowFullscreenController extends ChangeNotifier
   Future<void>? _closeFuture;
 
   @override
+  bool get isMobile => false;
+  @override
   bool get supported => _supported && !_closing;
   @override
   bool get isFullscreen => _isFullscreen;

@@ -11,9 +11,11 @@ import '../multi_live_device_policy.dart';
 import '../multi_live_page.dart';
 import '../session/multi_live_room_session.dart';
 import '../storage/multi_live_workspace_store.dart';
+import '../widgets/multi_live_fullscreen_control.dart';
 import 'multi_live_chat.dart';
 import 'multi_live_media.dart';
 import 'multi_live_fullscreen.dart';
+import 'multi_live_mobile_fullscreen.dart';
 import 'multi_live_quick_danmaku.dart';
 import 'multi_live_picker.dart';
 
@@ -34,7 +36,7 @@ class MultiLiveRoute extends StatefulWidget {
   final MultiLiveSessionFactory? sessionFactory;
 
   /// The route owns, initializes and closes an injected control as well.
-  final MultiLiveWindowFullscreenController? fullscreenControl;
+  final MultiLiveFullscreenControl? fullscreenControl;
   final ValueChanged<String>? onNotice;
 
   @override
@@ -43,7 +45,7 @@ class MultiLiveRoute extends StatefulWidget {
 
 class _MultiLiveRouteState extends State<MultiLiveRoute> {
   late final MultiLiveController _model;
-  late final MultiLiveWindowFullscreenController _fullscreen;
+  late final MultiLiveFullscreenControl _fullscreen;
   Future<void>? _shutdownFuture;
   bool _starting = true;
   bool _leaving = false;
@@ -52,8 +54,15 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
   @override
   void initState() {
     super.initState();
-    _fullscreen =
-        widget.fullscreenControl ?? MultiLiveWindowFullscreenController();
+    final platform = defaultTargetPlatform;
+    final injectedFullscreen = widget.fullscreenControl;
+    if (injectedFullscreen != null) {
+      _fullscreen = injectedFullscreen;
+    } else if (MultiLiveMobileFullscreenController.supports(platform)) {
+      _fullscreen = MultiLiveMobileFullscreenController(platform);
+    } else {
+      _fullscreen = MultiLiveWindowFullscreenController(platform: platform);
+    }
     _model = widget.controller ??
         MultiLiveController(
           policy: MultiLiveDevicePolicy(defaultTargetPlatform),
@@ -210,7 +219,7 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
 
   Future<void> _back() async {
     if (_leaving || _exitingFullscreen) return;
-    if (_fullscreen.isFullscreen) {
+    if (!_fullscreen.isMobile && _fullscreen.isFullscreen) {
       _exitingFullscreen = true;
       try {
         await _fullscreen.exit();

@@ -162,6 +162,9 @@ class _Workspace {
   final clipboard = <String>[];
   final notices = <String>[];
   final transitions = <bool>[];
+  final orientations = <List<String>>[];
+  final systemUi = <MethodCall>[];
+  Completer<void>? landscapeGate;
   bool full = false;
 
   _Driver get first => drivers[_first.roomId]!;
@@ -187,6 +190,12 @@ class _Workspace {
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') {
         clipboard.add((call.arguments as Map)['text'] as String);
+      } else if (call.method.startsWith('SystemChrome.setEnabledSystemUI')) {
+        systemUi.add(call);
+      } else if (call.method == 'SystemChrome.setPreferredOrientations') {
+        final request = List<String>.from(call.arguments as List);
+        orientations.add(request);
+        if (request.isNotEmpty) await landscapeGate?.future;
       }
       return null;
     });
@@ -209,6 +218,8 @@ class _Workspace {
       }
     });
     addTearDown(() async {
+      final gate = landscapeGate;
+      if (gate != null && !gate.isCompleted) gate.complete();
       for (final driver in drivers.values) {
         final pending = driver.reply;
         if (pending != null && !pending.isCompleted) pending.complete(null);
@@ -288,12 +299,14 @@ class _Workspace {
     expect(find.byType(MultiLiveRoute), findsOneWidget);
     expect(active, {_first.roomId});
     expect(notices, isEmpty);
-    if (launchSize != size) {
-      tester.view.physicalSize = size;
-      await tester.binding.setSurfaceSize(size);
-      await frame();
-    }
+    if (launchSize != size) await resize(size);
     expect(tester.getSize(find.byType(Scaffold).first), size);
+  }
+
+  Future<void> resize(Size size) async {
+    tester.view.physicalSize = size;
+    await tester.binding.setSurfaceSize(size);
+    await frame();
   }
 
   Future<void> frame() async {
@@ -711,6 +724,76 @@ void main() {
     await h.key(_escape);
     await h.tap(_key('audio-panel'));
     expect(_key('multi-live-audio-panel'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, variant: _android);
+
+  testWidgets('phone maximize enlarges one room to landscape; Back restores the split',
+      (tester) async {
+    final h = _Workspace(tester);
+    const portrait = Size(320, 568);
+    const landscape = Size(568, 320);
+    await h.mount(size: portrait, scale: 2);
+    expect(_key('workspace-fullscreen'), findsNothing);
+    expect(_key('exit-mobile-fullscreen'), findsNothing);
+    await h.model.addSpec(_second);
+    await h.frame();
+    final ids = h.model.rooms.map((room) => room.id).toList();
+    final first = _key('tile:${ids.first}');
+    final second = _key('tile:${ids.last}');
+    final selected = h.model.selectedRoomId;
+    final composer = _key('multi-live-bottom-danmaku-input');
+    await tester.enterText(composer, '保留横屏切换前的草稿');
+    await h.frame();
+    expect(tester.getTopLeft(second).dy,
+        greaterThan(tester.getBottomLeft(first).dy));
+
+    // Enlarging the second room requests landscape and drops tile chrome.
+    h.model.maximizeRoom(ids.last);
+    await tester.pumpAndSettle();
+    expect(h.orientations, [
+      ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
+    ]);
+    expect(h.systemUi.single.method, 'SystemChrome.setEnabledSystemUIOverlays');
+    expect(h.systemUi.single.arguments, isEmpty);
+    expect(find.byType(AppBar), findsNothing);
+    expect(composer, findsNothing);
+    expect(find.byKey(ValueKey('tile:${ids.last}')), findsNothing);
+    await h.resize(landscape);
+    expect(h.drivers.values.map((driver) => driver.room.closes), everyElement(0));
+
+    // Back leaves landscape and restores the split without recreating players.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(h.model.maximizedRoomId, isNull);
+    expect(h.orientations.last, isEmpty);
+    expect(h.systemUi.last.method, 'SystemChrome.setEnabledSystemUIMode');
+    expect(h.systemUi.last.arguments, 'SystemUiMode.edgeToEdge');
+    await h.resize(portrait);
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(find.byKey(ValueKey('tile:${ids.last}')), findsOneWidget);
+    expect(h.model.selectedRoomId, selected);
+    expect(tester.widget<TextField>(composer).controller!.text,
+        '保留横屏切换前的草稿');
+    expect(h.transitions, isEmpty);
+    expect(tester.takeException(), isNull);
+  }, variant: _android);
+
+  testWidgets('phone route disposal releases landscape preference', (tester) async {
+    final h = _Workspace(tester);
+    await h.mount(size: const Size(360, 690));
+    await h.model.addSpec(_second);
+    await h.frame();
+    h.model.maximizeRoom(h.model.rooms.first.id);
+    await tester.pumpAndSettle();
+    expect(h.orientations.single, hasLength(2));
+    final context = tester.element(find.byType(MultiLivePage));
+    final route = ModalRoute.of(context)!;
+    Navigator.of(context).removeRoute(route);
+    await h.frame();
+    expect(find.byType(MultiLivePage), findsNothing);
+    expect(h.orientations.last, isEmpty);
+    expect(h.systemUi.last.arguments, 'SystemUiMode.edgeToEdge');
+    expect(h.drivers.values.map((driver) => driver.room.closes), everyElement(1));
     expect(tester.takeException(), isNull);
   }, variant: _android);
 

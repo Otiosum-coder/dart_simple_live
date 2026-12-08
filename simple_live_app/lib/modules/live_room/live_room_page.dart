@@ -14,6 +14,7 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
+import 'package:simple_live_app/modules/live_room/player/player_scale.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/services/background_playback.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
@@ -284,21 +285,8 @@ class LiveRoomPage extends GetView<LiveRoomController> {
   }
 
   Widget buildMediaPlayer(BuildContext context) {
-    var boxFit = BoxFit.contain;
-    double? aspectRatio;
-    if (AppSettingsController.instance.scaleMode.value == 0) {
-      boxFit = BoxFit.contain;
-    } else if (AppSettingsController.instance.scaleMode.value == 1) {
-      boxFit = BoxFit.fill;
-    } else if (AppSettingsController.instance.scaleMode.value == 2) {
-      boxFit = BoxFit.cover;
-    } else if (AppSettingsController.instance.scaleMode.value == 3) {
-      boxFit = BoxFit.contain;
-      aspectRatio = 16 / 9;
-    } else if (AppSettingsController.instance.scaleMode.value == 4) {
-      boxFit = BoxFit.contain;
-      aspectRatio = 4 / 3;
-    }
+    final scale =
+        playerVideoScale(AppSettingsController.instance.scaleMode.value);
     return Stack(
       children: [
         Video(
@@ -311,8 +299,8 @@ class LiveRoomPage extends GetView<LiveRoomController> {
           controls: (state) {
             return playerControls(state, controller);
           },
-          aspectRatio: aspectRatio,
-          fit: boxFit,
+          aspectRatio: scale.aspectRatio,
+          fit: scale.fit,
           // 自己实现
           wakelock: false,
         ),

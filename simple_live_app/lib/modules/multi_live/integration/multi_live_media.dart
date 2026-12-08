@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/player_scale.dart';
 
 class MultiLiveMedia extends StatelessWidget {
   const MultiLiveMedia({super.key, required this.room});
@@ -219,12 +221,25 @@ class _EmbeddedVideoState extends State<_EmbeddedVideo>
   }
 
   @override
-  Widget build(BuildContext context) => Video(
-        controller: widget.room.videoController,
-        controls: NoVideoControls,
-        wakelock: false,
-        pauseUponEnteringBackgroundMode: false,
-        resumeUponEnteringForegroundMode: false,
+  Widget build(BuildContext context) => StreamBuilder<VideoParams>(
+        stream: widget.room.player.stream.videoParams,
+        initialData: widget.room.player.state.videoParams,
+        builder: (context, snapshot) => Obx(() {
+          final params = snapshot.data;
+          final state = widget.room.player.state;
+          final scale = playerVideoScale(widget.settings.scaleMode.value,
+              width: params?.dw ?? params?.w ?? state.width,
+              height: params?.dh ?? params?.h ?? state.height);
+          return Video(
+            controller: widget.room.videoController,
+            controls: NoVideoControls,
+            fit: scale.fit,
+            aspectRatio: scale.aspectRatio,
+            wakelock: false,
+            pauseUponEnteringBackgroundMode: false,
+            resumeUponEnteringForegroundMode: false,
+          );
+        }),
       );
 }
 

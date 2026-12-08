@@ -42,11 +42,14 @@ class _MultiLivePageState extends State<MultiLivePage> {
   final _bottomFocus = FocusNode(debugLabel: 'multi-live-bottom-danmaku');
   DialogRoute<void>? _quickRoute;
   String? _quickRoomId;
+  String? _lastMaximizedId;
+  int _mobileFullscreenRequest = 0;
 
   @override
   void initState() {
     super.initState();
     widget.model.addListener(_roomsChanged);
+    _lastMaximizedId = widget.model.maximizedRoomId;
     FocusManager.instance.addEarlyKeyEventHandler(_workspaceKey);
   }
 
@@ -56,6 +59,7 @@ class _MultiLivePageState extends State<MultiLivePage> {
     if (oldWidget.model != widget.model) {
       oldWidget.model.removeListener(_roomsChanged);
       widget.model.addListener(_roomsChanged);
+      _lastMaximizedId = widget.model.maximizedRoomId;
       _closeQuickDanmaku();
     }
     if (widget.quickDanmakuBuilder == null) _closeQuickDanmaku();
@@ -68,6 +72,35 @@ class _MultiLivePageState extends State<MultiLivePage> {
             !widget.model.rooms.any((room) => room.id == id))) {
       _closeQuickDanmaku();
     }
+    _syncMobileMaximizeFullscreen();
+  }
+
+  /// Mobile: enlarging a window enters landscape fullscreen, and restoring
+  /// the split (or Back) leaves it. Desktop keeps its explicit F11 control.
+  void _syncMobileMaximizeFullscreen() {
+    final control = widget.fullscreenControl;
+    final id = widget.model.maximizedRoomId;
+    if (control == null || !control.isMobile) {
+      _lastMaximizedId = id;
+      return;
+    }
+    if (id == _lastMaximizedId) return;
+    _lastMaximizedId = id;
+    if (!control.supported) return;
+    if (id != null) FocusManager.instance.primaryFocus?.unfocus();
+    final entering = id != null;
+    if (entering == control.isFullscreen) return;
+    final request = ++_mobileFullscreenRequest;
+    unawaited(runMultiLiveAction(context, () async {
+      try {
+        await (entering ? control.toggle() : control.exit());
+      } catch (_) {
+        if (mounted && entering && request == _mobileFullscreenRequest) {
+          widget.model.maximizeRoom(null);
+        }
+        rethrow;
+      }
+    }));
   }
 
   void _closeQuickDanmaku() {
@@ -270,8 +303,13 @@ class _MultiLivePageState extends State<MultiLivePage> {
               _ => false,
             };
             final fullscreen = widget.fullscreenControl;
+            final mobileControl = fullscreen?.isMobile == true;
+            final mobileMaximized =
+                mobileControl && model.maximizedRoomId != null;
+            // Mobile enlarges one window into landscape fullscreen from
+            // that window's tile; only desktop keeps the workspace action.
             final showFullscreen =
-                compactToolbar && fullscreen?.supported == true;
+                fullscreen?.supported == true && compactToolbar;
             final controlSize = compactToolbar ? 32.0 : 40.0;
             final controlStyle = IconButton.styleFrom(
                 padding: EdgeInsets.zero,
@@ -320,7 +358,11 @@ class _MultiLivePageState extends State<MultiLivePage> {
                 if (!didPop) model.maximizeRoom(null);
               },
               child: Scaffold(
-                appBar: AppBar(
+                backgroundColor: mobileMaximized ? Colors.black : null,
+                resizeToAvoidBottomInset: !mobileMaximized,
+                appBar: mobileMaximized
+                    ? null
+                    : AppBar(
                   toolbarHeight: compactToolbar ? 32 : 44,
                   leadingWidth: controlSize,
                   leading:
@@ -425,10 +467,12 @@ class _MultiLivePageState extends State<MultiLivePage> {
                       IconButton(
                           key: const ValueKey('workspace-fullscreen'),
                           style: controlStyle,
-                          tooltip: fullscreen!.isFullscreen
-                              ? '退出整窗全屏（F11 / Esc）'
-                              : '整窗全屏（F11）',
-                          icon: Icon(fullscreen.isFullscreen
+                          tooltip: mobileControl
+                              ? '横屏全屏'
+                              : fullscreen!.isFullscreen
+                                  ? '退出整窗全屏（F11 / Esc）'
+                                  : '整窗全屏（F11）',
+                          icon: Icon(fullscreen!.isFullscreen
                               ? Icons.fullscreen_exit
                               : Icons.fullscreen),
                           onPressed: () =>
@@ -444,17 +488,23 @@ class _MultiLivePageState extends State<MultiLivePage> {
                 ),
                 body: SafeArea(
                     top: false,
+                    bottom: !mobileMaximized,
+                    left: !mobileMaximized,
+                    right: !mobileMaximized,
                     child: Column(children: [
                       SizedBox(
-                          height: 2,
+                          height: mobileMaximized ? 0 : 2,
                           child: model.busy
                               ? const LinearProgressIndicator()
                               : null),
+
                       Expanded(
                           child: model.rooms.isEmpty
                               ? _empty(context)
                               : Padding(
-                                  padding: AppStyle.edgeInsetsA8,
+                                  padding: mobileMaximized
+                                      ? EdgeInsets.zero
+                                      : AppStyle.edgeInsetsA8,
                                   child: LayoutBuilder(
                                       builder: (context, constraints) =>
                                           Column(children: [
@@ -462,8 +512,12 @@ class _MultiLivePageState extends State<MultiLivePage> {
                                                 child: Row(children: [
                                               Expanded(
                                                   child: MultiLiveViewport(
-                                                      model: model)),
-                                              if (wide && _chatVisible) ...[
+                                                      model: model,
+                                                      bareMaximized:
+                                                          mobileControl &&
+                                                              model.maximizedRoomId !=
+                                                                  null)),
+                                              if (!mobileMaximized && wide && _chatVisible) ...[
                                                 const SizedBox(width: 8),
                                                 SizedBox(
                                                     width: math.min(
@@ -474,14 +528,16 @@ class _MultiLivePageState extends State<MultiLivePage> {
                                                         model: model)),
                                               ],
                                             ])),
-                                            if (widget.bottomDanmakuBuilder != null && !compactToolbar)
+                                            if (!mobileMaximized &&
+                                                widget.bottomDanmakuBuilder != null &&
+                                                !compactToolbar)
                                               Padding(
                                                   padding: const EdgeInsets.fromLTRB(
                                                       8, 4, 8, 6),
                                                   child:
                                                       _bottomDanmaku(context))
-                                            else if (constraints.maxHeight >=
-                                                240)
+                                            else if (!mobileMaximized &&
+                                                constraints.maxHeight >= 240)
                                               Padding(
                                                   padding:
                                                       AppStyle.edgeInsetsT4,
