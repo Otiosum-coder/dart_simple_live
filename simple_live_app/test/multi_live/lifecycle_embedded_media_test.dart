@@ -17,6 +17,9 @@ class _Settings extends AppSettingsController {
     // Keep the real preference API but do not open the user's settings store.
     playerAutoPause.value = false;
   }
+
+  @override
+  void setScaleMode(int value) => scaleMode.value = value;
 }
 
 class _TestPlatformPlayer extends PlatformPlayer {
@@ -87,6 +90,40 @@ Future<_TestRoom> _mount(WidgetTester tester, {bool autoPause = false}) async {
 }
 
 void main() {
+  testWidgets('playback settings change actual video scale without remounting',
+      (tester) async {
+    final room = await _mount(tester);
+    final videoController = tester.widget<Video>(find.byType(Video)).controller;
+    const dropdownKey = ValueKey('multi-live-scale-mode');
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Column(children: [
+      Expanded(child: MultiLiveMedia(room: room)),
+      Expanded(child: MultiLivePlaybackSettings(room: room)),
+    ]))));
+    final mountedState = tester.state<VideoState>(find.byType(Video));
+    // Start observing after adding the settings alongside the existing media.
+    expect(tester.widget<Video>(find.byType(Video)).controller,
+        same(videoController));
+    for (final mode in [(4, '4:3'), (0, '适应'), (1, '拉伸')]) {
+      await tester.tap(find.byKey(dropdownKey));
+      // The mocked live video keeps a loading spinner active; only advance
+      // the dropdown transition instead of waiting for every animation to stop.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text(mode.$2).last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(AppSettingsController.instance.scaleMode.value, mode.$1);
+      final video = tester.widget<Video>(find.byType(Video));
+      expect(video.fit, mode.$1 == 1 ? BoxFit.fill : BoxFit.contain);
+      expect(video.aspectRatio, mode.$1 == 4 ? 4 / 3 : null);
+      expect(tester.state<VideoState>(find.byType(Video)), same(mountedState));
+      expect(video.controller, same(videoController));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('natural aspect returns after a forced aspect without remounting',
       (tester) async {
     final room = await _mount(tester);
@@ -101,7 +138,8 @@ void main() {
       await tester.pump();
       expect(tester.state(find.byType(Video)), same(state));
       expect(state.videoViewParametersNotifier.value.aspectRatio,
-          mode == 4 ? 4 / 3 : 16 / 9, reason: 'mode $mode');
+          mode == 4 ? 4 / 3 : 16 / 9,
+          reason: 'mode $mode');
     }
     room.backend.emitVideoParams(
         const VideoParams(w: 1440, h: 1080, dw: 1440, dh: 1080));
@@ -117,7 +155,8 @@ void main() {
     await _mount(tester);
     final settings = AppSettingsController.instance;
     final initialState = tester.state(find.byType(Video));
-    final initialController = tester.widget<Video>(find.byType(Video)).controller;
+    final initialController =
+        tester.widget<Video>(find.byType(Video)).controller;
     const expected = [
       (BoxFit.contain, null),
       (BoxFit.fill, null),
@@ -129,7 +168,8 @@ void main() {
       settings.scaleMode.value = mode;
       await tester.pump();
       final video = tester.widget<Video>(find.byType(Video));
-      expect((video.fit, video.aspectRatio), expected[mode], reason: 'mode $mode');
+      expect((video.fit, video.aspectRatio), expected[mode],
+          reason: 'mode $mode');
       expect(tester.state(find.byType(Video)), same(initialState));
       expect(video.controller, same(initialController));
     }

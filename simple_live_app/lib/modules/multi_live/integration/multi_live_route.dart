@@ -65,7 +65,7 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
     }
     _model = widget.controller ??
         MultiLiveController(
-          policy: MultiLiveDevicePolicy(defaultTargetPlatform),
+          policy: MultiLiveDevicePolicy(platform),
           sites: Sites.allSites.map((id, site) => MapEntry(id, site.name)),
           store: widget.store ?? MultiLiveWorkspaceStore.local(),
           sessionFactory: widget.sessionFactory,
@@ -224,7 +224,11 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
       try {
         await _fullscreen.exit();
       } catch (_) {
-        if (mounted && !_leaving) _notice('退出整窗全屏失败，请重试');
+        if (mounted && !_leaving) {
+          _notice(_fullscreen.isMobile
+              ? '退出横屏全屏失败，请重试'
+              : '退出整窗全屏失败，请重试');
+        }
       } finally {
         _exitingFullscreen = false;
       }

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/multi_live/multi_live_page.dart';
+import 'package:simple_live_app/modules/multi_live/session/multi_live_room_spec.dart';
 import 'package:simple_live_app/modules/multi_live/widgets/multi_live_view_model.dart';
 
 class Probe extends StatefulWidget {
@@ -51,6 +53,7 @@ class FakeModel extends ChangeNotifier implements MultiLiveViewModel {
   final danmaku = <String, bool>{};
   int adds = 0;
   int replacements = 0;
+  final specReplacements = <({String id, MultiLiveRoomSpec spec})>[];
   @override
   final int maxRooms;
   @override
@@ -80,6 +83,20 @@ class FakeModel extends ChangeNotifier implements MultiLiveViewModel {
   WidgetBuilder? get selectedRoomChatBuilder => selectedRoomId == null
       ? null
       : (_) => Center(child: Text('chat:$selectedRoomId'));
+
+  @override
+  LiveRoomController? roomControllerFor(String id) => null;
+
+  final sent = <String, String>{};
+
+  @override
+  Future<String?> sendDanmaku(String id, String text,
+      {bool Function()? isCurrent}) async {
+    if (isCurrent?.call() == false) return '发送房间已切换';
+    sent[id] = text;
+    return null;
+  }
+
   @override
   Future<void> addRoom() async {
     adds++;
@@ -105,6 +122,16 @@ class FakeModel extends ChangeNotifier implements MultiLiveViewModel {
     ids[index] = '${id}new';
     layout = MultiLiveLayouts.create(MultiLiveLayoutPreset.grid, ids);
     if (selectedRoomId == id) selectedRoomId = ids[index];
+    notifyListeners();
+  }
+
+  @override
+  Future<void> replaceSpec(String id, MultiLiveRoomSpec spec) async {
+    specReplacements.add((id: id, spec: spec));
+    final wasMaximized = maximizedRoomId == id;
+    await replaceRoom(id);
+    selectedRoomId = '${id}new';
+    if (wasMaximized) maximizedRoomId = selectedRoomId;
     notifyListeners();
   }
 

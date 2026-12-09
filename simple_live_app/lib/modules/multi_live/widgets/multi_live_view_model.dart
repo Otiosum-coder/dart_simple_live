@@ -1,5 +1,7 @@
 import 'package:flutter/widgets.dart';
+import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import '../layout/multi_live_layout.dart';
+import '../session/multi_live_room_spec.dart';
 export '../layout/multi_live_layout.dart';
 
 /// Presentation only. The host owns all sessions, capacity, storage and cleanup.
@@ -12,10 +14,26 @@ abstract class MultiLiveViewModel implements Listenable {
   bool get busy;
   bool get allMuted;
   WidgetBuilder? get selectedRoomChatBuilder;
+
+  /// 该房间的播放器控制器。
+  ///
+  /// 仅用于让多开横屏复用普通直播的全屏控件与设置面板；房间尚未就绪或
+  /// 测试桩没有真实房间时返回 null，此时横屏不显示控件层。
+  LiveRoomController? roomControllerFor(String id);
+
   Future<void> addRoom();
   Future<void> replaceRoom(String id);
+  Future<void> replaceSpec(String id, MultiLiveRoomSpec spec);
+
+  /// 发送弹幕：成功返回 null，失败返回可展示的原因。
+  ///
+  /// 多开房间的发送权由工作区管理，控件层只能走这个入口。
+  Future<String?> sendDanmaku(String id, String text,
+      {bool Function()? isCurrent});
+
   /// 仅重载该房间（复用同一 session 与播放器），不重建会话或重置房间设置。
   Future<void> reloadRoom(String id);
+
   /// 该房间是否正在重载中，用于禁用重复触发与展示进行态。
   bool isRoomReloading(String id);
   Future<void> closeRoom(String id);

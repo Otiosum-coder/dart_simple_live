@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 
 import 'multi_live_device_policy.dart';
 import 'session/multi_live_room_session.dart';
@@ -140,6 +141,9 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
     final session = _sessions[id];
     return session?.closed == false ? session : null;
   }
+
+  @override
+  LiveRoomController? roomControllerFor(String id) => sessionFor(id)?.room;
 
   @override
   WidgetBuilder? get selectedRoomChatBuilder {
@@ -389,6 +393,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
         if (!_closing && picked != null) await _replace(id, picked);
       });
 
+  @override
   Future<void> replaceSpec(String id, MultiLiveRoomSpec spec) =>
       _run(() => _replace(id, spec));
 
@@ -507,6 +512,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
     }
   }
 
+  @override
   Future<String?> sendDanmaku(String id, String text,
       {bool Function()? isCurrent}) async {
     final target = _sessions[id];

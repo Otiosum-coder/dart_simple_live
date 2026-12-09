@@ -274,7 +274,26 @@ class _MultiLivePlaybackSettingsState extends State<MultiLivePlaybackSettings> {
         final line = room.currentLineInfo.value;
         final qualities = room.qualites.toList();
         final lineCount = room.playUrls.length;
+        final settings = AppSettingsController.instance;
+        final scaleMode = settings.scaleMode.value;
         return ListView(children: [
+          ListTile(
+              title: const Text('画面尺寸'),
+              subtitle: const Text('与普通直播共用'),
+              trailing: DropdownButton<int>(
+                  key: const ValueKey('multi-live-scale-mode'),
+                  value: scaleMode,
+                  items: const [
+                    DropdownMenuItem(value: 0, child: Text('适应')),
+                    DropdownMenuItem(value: 1, child: Text('拉伸')),
+                    DropdownMenuItem(value: 2, child: Text('铺满')),
+                    DropdownMenuItem(value: 3, child: Text('16:9')),
+                    DropdownMenuItem(value: 4, child: Text('4:3')),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) settings.setScaleMode(value);
+                  })),
+          const Divider(),
           ListTile(
               title: const Text('清晰度'),
               subtitle: Text(quality.isEmpty ? '暂无可选清晰度' : quality)),

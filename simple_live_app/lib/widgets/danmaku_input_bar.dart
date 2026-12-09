@@ -29,12 +29,18 @@ class DanmakuInputBar extends StatefulWidget {
 
   /// 发送成功 / 空内容回车的回调（全屏用来收起自己）
   final VoidCallback? onFinished;
+
+  /// 可选的发送实现；为空时沿用 [controller] 自身的发送。
+  ///
+  /// 多开房间的发送权由工作区管理，需要走工作区的发送入口而不是房间控制器。
+  final Future<String?> Function(String text)? send;
   const DanmakuInputBar({
     required this.controller,
     this.autoFocus = false,
     this.overlay = false,
     this.compact = false,
     this.onFinished,
+    this.send,
     Key? key,
   }) : super(key: key);
 
@@ -99,7 +105,10 @@ class _DanmakuInputBarState extends State<DanmakuInputBar> {
       return;
     }
     setState(() => _sending = true);
-    var error = await widget.controller.sendDanmaku(text);
+    final send = widget.send;
+    var error = await (send == null
+        ? widget.controller.sendDanmaku(text)
+        : send(text));
     if (!mounted) {
       return;
     }

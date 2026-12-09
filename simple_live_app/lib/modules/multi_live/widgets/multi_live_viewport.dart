@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'multi_live_view_model.dart';
 import 'multi_live_room_tile.dart';
+import 'multi_live_mobile_controls.dart';
 
 /// Flat keyed children retain room elements even when their split ancestry changes.
 class MultiLiveViewport extends StatefulWidget {
@@ -80,6 +81,12 @@ class _MultiLiveViewportState extends State<MultiLiveViewport> {
                     ),
                   ),
                 ),
+              if (widget.bareMaximized && maximized != null)
+                Positioned.fill(
+                    child: MultiLiveMobileControls(
+                        key: ValueKey('mobile-controls:$maximized'),
+                        model: model,
+                        roomId: maximized)),
               if (maximized == null)
                 for (final split in geometry.splits)
                   Positioned.fromRect(

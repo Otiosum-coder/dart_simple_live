@@ -84,6 +84,9 @@ class _MultiLivePageState extends State<MultiLivePage> {
       _lastMaximizedId = id;
       return;
     }
+    // 替换先关闭旧房间，再初始化新房间；事务中间的空放大状态不退出横屏。
+    // 事务结束仍为空（关闭或替换失败）时，再恢复竖屏。
+    if (id == null && widget.model.busy) return;
     if (id == _lastMaximizedId) return;
     _lastMaximizedId = id;
     if (!control.supported) return;
@@ -124,7 +127,9 @@ class _MultiLivePageState extends State<MultiLivePage> {
       return;
     }
     final selected = widget.model.rooms
-        .where((room) => room.id == widget.model.selectedRoomId)
+        .where((room) =>
+            room.id ==
+            (widget.model.maximizedRoomId ?? widget.model.selectedRoomId))
         .firstOrNull;
     if (selected == null) {
       ScaffoldMessenger.of(context)

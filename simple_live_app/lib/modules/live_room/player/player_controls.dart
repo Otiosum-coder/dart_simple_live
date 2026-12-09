@@ -38,6 +38,99 @@ Widget playerControls(
   });
 }
 
+/// 全屏顶栏外观：普通直播全屏与多开横屏共用同一套渐变、滑入滑出与返回按钮。
+///
+/// 调用方负责用 Obx 包裹并传入 [visible]，这样普通全屏与多开可以各自决定
+/// 哪些按钮出现，而外观只有这一份实现。
+Widget buildFullscreenTopBar({
+  required EdgeInsets padding,
+  required bool visible,
+  required VoidCallback onBack,
+  required Widget title,
+  List<Widget> actions = const <Widget>[],
+}) {
+  return ExcludeFocus(
+    excluding: !Platform.isAndroid && !Platform.isIOS,
+    child: AnimatedPositioned(
+      left: 0,
+      right: 0,
+      top: visible ? 0 : -(48 + padding.top),
+      duration: const Duration(milliseconds: 200),
+      child: Container(
+        height: 48 + padding.top,
+        padding: EdgeInsets.only(
+          left: padding.left + 12,
+          right: padding.right + 12,
+          top: padding.top,
+        ),
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            colors: [
+              Colors.transparent,
+              Colors.black87,
+            ],
+          ),
+        ),
+        child: Row(
+          children: [
+            IconButton(
+              onPressed: onBack,
+              icon: const Icon(
+                Icons.arrow_back,
+                color: Colors.white,
+                size: 24,
+              ),
+            ),
+            AppStyle.hGap12,
+            Expanded(child: title),
+            AppStyle.hGap12,
+            ...actions,
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// 全屏底栏外观：普通直播全屏与多开横屏共用同一套渐变与滑入滑出。
+///
+/// [children] 由调用方给出，普通全屏与多开各自决定放哪些按钮。
+Widget buildFullscreenBottomBar({
+  required EdgeInsets padding,
+  required bool visible,
+  required List<Widget> children,
+}) {
+  return ExcludeFocus(
+    excluding: !Platform.isAndroid && !Platform.isIOS,
+    child: AnimatedPositioned(
+      left: 0,
+      right: 0,
+      bottom: visible ? 0 : -(80 + padding.bottom),
+      duration: const Duration(milliseconds: 200),
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Colors.transparent,
+              Colors.black87,
+            ],
+          ),
+        ),
+        padding: EdgeInsets.only(
+          left: padding.left + 12,
+          right: padding.right + 12,
+          bottom: padding.bottom,
+        ),
+        child: Row(children: children),
+      ),
+    ),
+  );
+}
+
 Widget buildFullControls(
   VideoState videoState,
   LiveRoomController controller,
@@ -129,275 +222,208 @@ Widget buildFullControls(
         ),
 
         // 顶部
-        ExcludeFocus(
-          excluding: !Platform.isAndroid && !Platform.isIOS,
-          child: Obx(
-            () => AnimatedPositioned(
-              left: 0,
-              right: 0,
-              top: (controller.showControlsState.value &&
-                      !controller.lockControlsState.value)
-                  ? 0
-                  : -(48 + padding.top),
-              duration: const Duration(milliseconds: 200),
-              child: Container(
-                height: 48 + padding.top,
-                padding: EdgeInsets.only(
-                  left: padding.left + 12,
-                  right: padding.right + 12,
-                  top: padding.top,
-                ),
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.bottomCenter,
-                    end: Alignment.topCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.black87,
-                    ],
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    IconButton(
-                      onPressed: () {
-                        if (controller.smallWindowState.value) {
-                          controller.exitSmallWindow();
-                        } else {
-                          controller.exitFull();
-                        }
-                      },
-                      icon: const Icon(
-                        Icons.arrow_back,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                    AppStyle.hGap12,
-                    Expanded(
-                      child: Text(
-                        "${controller.detail.value?.title} - ${controller.detail.value?.userName}",
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 16),
-                      ),
-                    ),
-                    AppStyle.hGap12,
-                    IconButton(
-                      onPressed: () {
-                        controller.saveScreenshot();
-                      },
-                      icon: const Icon(
-                        Icons.camera_alt_outlined,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () {
-                        showFollowUser(controller);
-                      },
-                      icon: const Icon(
-                        Remix.play_list_2_line,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () {
-                        showRoomHistory(controller);
-                      },
-                      icon: const Icon(
-                        Remix.history_line,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                    Visibility(
-                      visible: Platform.isAndroid,
-                      child: IconButton(
-                        onPressed: () {
-                          controller.enablePIP();
-                        },
-                        icon: const Icon(
-                          Icons.picture_in_picture,
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () {
-                        showPlayerSettings(controller);
-                      },
-                      icon: const Icon(
-                        Icons.more_horiz,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                  ],
+        Obx(
+          () => buildFullscreenTopBar(
+            padding: padding,
+            visible: controller.showControlsState.value &&
+                !controller.lockControlsState.value,
+            onBack: () {
+              if (controller.smallWindowState.value) {
+                controller.exitSmallWindow();
+              } else {
+                controller.exitFull();
+              }
+            },
+            title: Text(
+              "${controller.detail.value?.title} - ${controller.detail.value?.userName}",
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontSize: 16),
+            ),
+            actions: [
+              IconButton(
+                onPressed: () {
+                  controller.saveScreenshot();
+                },
+                icon: const Icon(
+                  Icons.camera_alt_outlined,
+                  color: Colors.white,
+                  size: 24,
                 ),
               ),
-            ),
+              IconButton(
+                onPressed: () {
+                  showFollowUser(controller);
+                },
+                icon: const Icon(
+                  Remix.play_list_2_line,
+                  color: Colors.white,
+                  size: 24,
+                ),
+              ),
+              IconButton(
+                onPressed: () {
+                  showRoomHistory(controller);
+                },
+                icon: const Icon(
+                  Remix.history_line,
+                  color: Colors.white,
+                  size: 24,
+                ),
+              ),
+              Visibility(
+                visible: Platform.isAndroid,
+                child: IconButton(
+                  onPressed: () {
+                    controller.enablePIP();
+                  },
+                  icon: const Icon(
+                    Icons.picture_in_picture,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () {
+                  showPlayerSettings(controller);
+                },
+                icon: const Icon(
+                  Icons.more_horiz,
+                  color: Colors.white,
+                  size: 24,
+                ),
+              ),
+            ],
           ),
         ),
         // 底部
-        ExcludeFocus(
-          excluding: !Platform.isAndroid && !Platform.isIOS,
-          child: Obx(
-            () => AnimatedPositioned(
-              left: 0,
-              right: 0,
-              bottom: (controller.showControlsState.value &&
-                      !controller.lockControlsState.value)
-                  ? 0
-                  : -(80 + padding.bottom),
-              duration: const Duration(milliseconds: 200),
-              child: Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.black87,
-                    ],
-                  ),
-                ),
-                padding: EdgeInsets.only(
-                  left: padding.left + 12,
-                  right: padding.right + 12,
-                  bottom: padding.bottom,
-                ),
-                child: Row(
-                  children: [
-                    IconButton(
-                      onPressed: () {
-                        controller.refreshRoom();
-                      },
-                      icon: const Icon(
-                        Remix.refresh_line,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Offstage(
-                      offstage: controller.showDanmakuState.value,
-                      child: IconButton(
-                        onPressed: () => controller.showDanmakuState.value =
-                            !controller.showDanmakuState.value,
-                        icon: const ImageIcon(
-                          AssetImage('assets/icons/icon_danmaku_open.png'),
-                          size: 24,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    Offstage(
-                      offstage: !controller.showDanmakuState.value,
-                      child: IconButton(
-                        onPressed: () => controller.showDanmakuState.value =
-                            !controller.showDanmakuState.value,
-                        icon: const ImageIcon(
-                          AssetImage('assets/icons/icon_danmaku_close.png'),
-                          size: 24,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () {
-                        showDanmakuSettings(controller);
-                      },
-                      icon: const ImageIcon(
-                        AssetImage('assets/icons/icon_danmaku_setting.png'),
-                        size: 24,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Obx(
-                      () => Padding(
-                        padding: const EdgeInsets.only(left: 8.0),
-                        child: Text(
-                          controller.liveDuration.value,
-                          style: const TextStyle(
-                              fontSize: 14, color: Colors.white),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Obx(
-                        () => !AppSettingsController
-                                    .instance.playerSendDanmaku.value ||
-                                !controller.canSendDanmaku.value ||
-                                !(Platform.isAndroid || Platform.isIOS)
-                            ? const Center()
-                            : Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                                child: DanmakuInputBar(
-                                  controller: controller,
-                                  overlay: true,
-                                  compact: true,
-                                ),
-                              ),
-                      ),
-                    ),
-                    Visibility(
-                      visible: !Platform.isAndroid && !Platform.isIOS,
-                      child: IconButton(
-                        key: volumeButtonkey,
-                        onPressed: () {
-                          controller.showVolumeSlider(
-                              volumeButtonkey.currentContext!);
-                        },
-                        icon: const Icon(
-                          Icons.volume_down,
-                          size: 24,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        showQualitesInfo(controller);
-                      },
-                      child: Obx(
-                        () => Text(
-                          controller.currentQualityInfo.value,
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 15),
-                        ),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        showLinesInfo(controller);
-                      },
-                      child: Text(
-                        controller.currentLineInfo.value,
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 15),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () {
-                        if (controller.smallWindowState.value) {
-                          controller.exitSmallWindow();
-                        } else {
-                          controller.exitFull();
-                        }
-                      },
-                      icon: const Icon(
-                        Remix.fullscreen_exit_fill,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ],
+        Obx(
+          () => buildFullscreenBottomBar(
+            padding: padding,
+            visible: controller.showControlsState.value &&
+                !controller.lockControlsState.value,
+            children: [
+              IconButton(
+                onPressed: () {
+                  controller.refreshRoom();
+                },
+                icon: const Icon(
+                  Remix.refresh_line,
+                  color: Colors.white,
                 ),
               ),
-            ),
+              Offstage(
+                offstage: controller.showDanmakuState.value,
+                child: IconButton(
+                  onPressed: () => controller.showDanmakuState.value =
+                      !controller.showDanmakuState.value,
+                  icon: const ImageIcon(
+                    AssetImage('assets/icons/icon_danmaku_open.png'),
+                    size: 24,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              Offstage(
+                offstage: !controller.showDanmakuState.value,
+                child: IconButton(
+                  onPressed: () => controller.showDanmakuState.value =
+                      !controller.showDanmakuState.value,
+                  icon: const ImageIcon(
+                    AssetImage('assets/icons/icon_danmaku_close.png'),
+                    size: 24,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () {
+                  showDanmakuSettings(controller);
+                },
+                icon: const ImageIcon(
+                  AssetImage('assets/icons/icon_danmaku_setting.png'),
+                  size: 24,
+                  color: Colors.white,
+                ),
+              ),
+              Obx(
+                () => Padding(
+                  padding: const EdgeInsets.only(left: 8.0),
+                  child: Text(
+                    controller.liveDuration.value,
+                    style: const TextStyle(fontSize: 14, color: Colors.white),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Obx(
+                  () => !AppSettingsController
+                              .instance.playerSendDanmaku.value ||
+                          !controller.canSendDanmaku.value ||
+                          !(Platform.isAndroid || Platform.isIOS)
+                      ? const Center()
+                      : Padding(
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 12),
+                          child: DanmakuInputBar(
+                            controller: controller,
+                            overlay: true,
+                            compact: true,
+                          ),
+                        ),
+                ),
+              ),
+              Visibility(
+                visible: !Platform.isAndroid && !Platform.isIOS,
+                child: IconButton(
+                  key: volumeButtonkey,
+                  onPressed: () {
+                    controller.showVolumeSlider(
+                        volumeButtonkey.currentContext!);
+                  },
+                  icon: const Icon(
+                    Icons.volume_down,
+                    size: 24,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  showQualitesInfo(controller);
+                },
+                child: Obx(
+                  () => Text(
+                    controller.currentQualityInfo.value,
+                    style:
+                        const TextStyle(color: Colors.white, fontSize: 15),
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  showLinesInfo(controller);
+                },
+                child: Text(
+                  controller.currentLineInfo.value,
+                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                ),
+              ),
+              IconButton(
+                onPressed: () {
+                  if (controller.smallWindowState.value) {
+                    controller.exitSmallWindow();
+                  } else {
+                    controller.exitFull();
+                  }
+                },
+                icon: const Icon(
+                  Remix.fullscreen_exit_fill,
+                  color: Colors.white,
+                ),
+              ),
+            ],
           ),
         ),
 

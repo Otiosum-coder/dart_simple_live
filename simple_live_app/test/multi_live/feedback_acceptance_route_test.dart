@@ -750,8 +750,14 @@ void main() {
     // Enlarging the second room requests landscape and drops tile chrome.
     h.model.maximizeRoom(ids.last);
     await tester.pumpAndSettle();
-    expect(h.orientations, [
-      ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
+    // 进入多开页面先锁竖屏，放大时才转横屏。
+    expect(h.orientations.first, [
+      'DeviceOrientation.portraitUp',
+      'DeviceOrientation.portraitDown'
+    ]);
+    expect(h.orientations.last, [
+      'DeviceOrientation.landscapeLeft',
+      'DeviceOrientation.landscapeRight'
     ]);
     expect(h.systemUi.single.method, 'SystemChrome.setEnabledSystemUIOverlays');
     expect(h.systemUi.single.arguments, isEmpty);
@@ -765,7 +771,11 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(h.model.maximizedRoomId, isNull);
-    expect(h.orientations.last, isEmpty);
+    // 退出横屏回到竖屏双开，而不是跟随系统停在横屏。
+    expect(h.orientations.last, [
+      'DeviceOrientation.portraitUp',
+      'DeviceOrientation.portraitDown'
+    ]);
     expect(h.systemUi.last.method, 'SystemChrome.setEnabledSystemUIMode');
     expect(h.systemUi.last.arguments, 'SystemUiMode.edgeToEdge');
     await h.resize(portrait);
@@ -785,13 +795,14 @@ void main() {
     await h.frame();
     h.model.maximizeRoom(h.model.rooms.first.id);
     await tester.pumpAndSettle();
-    expect(h.orientations.single, hasLength(2));
+    expect(h.orientations.last, hasLength(2));
     final context = tester.element(find.byType(MultiLivePage));
     final route = ModalRoute.of(context)!;
     Navigator.of(context).removeRoute(route);
     await h.frame();
     expect(find.byType(MultiLivePage), findsNothing);
-    expect(h.orientations.last, isEmpty);
+    // 离开多开路由后把方向策略交还给应用（允许全部方向）。
+    expect(h.orientations.last, hasLength(4));
     expect(h.systemUi.last.arguments, 'SystemUiMode.edgeToEdge');
     expect(h.drivers.values.map((driver) => driver.room.closes), everyElement(1));
     expect(tester.takeException(), isNull);

@@ -15,6 +15,12 @@ class MultiLiveMobileFullscreenController extends ChangeNotifier
       !kIsWeb &&
       (platform == TargetPlatform.android || platform == TargetPlatform.iOS);
 
+  /// 双开常态与退出横屏后都锁定竖屏，避免横着拿手机时出现横屏双开。
+  static const _portraitOrientations = <DeviceOrientation>[
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+  ];
+
   final TargetPlatform _platform;
   Future<void> _tail = Future<void>.value();
   Future<void>? _closeFuture;
@@ -22,6 +28,7 @@ class MultiLiveMobileFullscreenController extends ChangeNotifier
   bool _fullscreen = false;
   int _request = 0;
   bool _orientationRequested = false;
+  bool _portraitLocked = false;
   bool _systemUiRequested = false;
   bool? _legacyIosOrientation;
   bool _closing = false;
@@ -35,7 +42,11 @@ class MultiLiveMobileFullscreenController extends ChangeNotifier
   bool get isFullscreen => _fullscreen;
 
   @override
-  Future<void> initialize() async {}
+  Future<void> initialize() async {
+    if (!supports(_platform) || _closing) return;
+    // 进入多开页面即锁定竖屏；只有放大某一路时才临时转横屏。
+    _lockPortrait();
+  }
 
   @override
   Future<void> toggle() {
@@ -91,23 +102,48 @@ class MultiLiveMobileFullscreenController extends ChangeNotifier
     return _enqueue(_restore);
   }
 
+  /// 退出横屏（或进入失败回滚）后回到竖屏双开。
+  ///
+  /// 方向调用与原实现一样不阻塞：只等待系统栏恢复，避免拖慢返回后的重入。
   Future<void> _restore() async {
     if (_orientationRequested) {
-      // Restore each platform to the same autorotation policy as the player.
-      if (_platform == TargetPlatform.iOS && _legacyIosOrientation == true) {
-        unawaited(AutoOrientation.portraitAutoMode());
-      } else {
-        unawaited(SystemChrome.setPreferredOrientations(
-            _platform == TargetPlatform.iOS ? DeviceOrientation.values : const []));
-      }
       _orientationRequested = false;
       _legacyIosOrientation = null;
+      _lockPortrait();
     }
     if (_systemUiRequested) {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge,
           overlays: SystemUiOverlay.values);
       _systemUiRequested = false;
     }
+  }
+
+  void _lockPortrait() {
+    if (_closing) return;
+    _portraitLocked = true;
+    if (_platform == TargetPlatform.iOS) {
+      unawaited(_lockPortraitIos());
+      return;
+    }
+    unawaited(SystemChrome.setPreferredOrientations(_portraitOrientations));
+  }
+
+  Future<void> _lockPortraitIos() async {
+    final info = await DeviceInfoPlugin().iosInfo;
+    if (_closing) return;
+    final major = int.tryParse(info.systemVersion.split('.').first);
+    if (major != null && major < 16) {
+      unawaited(AutoOrientation.portraitAutoMode());
+      return;
+    }
+    unawaited(SystemChrome.setPreferredOrientations(_portraitOrientations));
+  }
+
+  /// 离开多开路由时把方向策略交还给应用，不把竖屏锁带到其他页面。
+  void _releaseOrientation() {
+    if (!_portraitLocked) return;
+    _portraitLocked = false;
+    unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
   }
 
   void _setFullscreen(bool value) {
@@ -128,8 +164,10 @@ class MultiLiveMobileFullscreenController extends ChangeNotifier
     _closing = true;
     _request++;
     _setFullscreen(false);
-    return _closeFuture =
-        _enqueue(_restore).catchError((Object error, StackTrace stack) {
+    return _closeFuture = _enqueue(() async {
+      await _restore();
+      _releaseOrientation();
+    }).catchError((Object error, StackTrace stack) {
       _closeFuture = null;
       Error.throwWithStackTrace(error, stack);
     });

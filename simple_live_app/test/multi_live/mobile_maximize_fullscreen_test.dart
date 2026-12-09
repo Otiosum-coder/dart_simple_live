@@ -230,4 +230,51 @@ void main() {
     expect(find.byKey(const ValueKey('tile:room0')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test('进入页面锁竖屏，退出横屏回竖屏，离开路由恢复全方向', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final directions = <List<String>>[];
+    final messenger =
+        TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setPreferredOrientations') {
+        directions.add(List<String>.from(call.arguments as List));
+      }
+      return null;
+    });
+    final fullscreen =
+        MultiLiveMobileFullscreenController(TargetPlatform.android);
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      fullscreen.dispose();
+    });
+
+    const portrait = [
+      'DeviceOrientation.portraitUp',
+      'DeviceOrientation.portraitDown'
+    ];
+    const landscape = [
+      'DeviceOrientation.landscapeLeft',
+      'DeviceOrientation.landscapeRight'
+    ];
+
+    // 进入多开页面即锁定竖屏。
+    await fullscreen.initialize();
+    expect(directions.last, portrait);
+
+    // 放大某一路才转横屏。
+    await fullscreen.toggle();
+    expect(fullscreen.isFullscreen, isTrue);
+    expect(directions.last, landscape);
+
+    // 退出横屏立刻回到竖屏，而不是跟随系统停在横屏。
+    await fullscreen.exit();
+    expect(fullscreen.isFullscreen, isFalse);
+    expect(directions.last, portrait);
+
+    // 离开多开路由后把方向策略交还给应用（允许全部方向）。
+    await fullscreen.close();
+    expect(directions.last, hasLength(4));
+    expect(directions.last.toSet(), {...portrait, ...landscape});
+  });
 }
