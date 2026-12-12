@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_core/src/common/convert_helper.dart';
+import 'package:simple_live_core/src/common/douyin_category_image.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/scripts/douyin_sign.dart';
 
@@ -85,14 +86,13 @@ class DouyinSite implements LiveSite {
           name: asT<String?>(subItem["partition"]["title"]) ?? "",
           parentId: id,
           // 子分类没有图就退回父分区的图，最后再交给界面的图标兜底
-          pic:
-              DouyinGameArtwork.assetUriForCategory(
-                categoryId:
-                    '${subItem["partition"]["id_str"]},${subItem["partition"]["type"]}',
-                categoryName: asT<String?>(subItem["partition"]["title"]) ?? "",
-              ) ??
-              _pickPartitionImageUrl(subItem["partition"]) ??
-              _pickPartitionImageUrl(item["partition"]),
+          pic: DouyinCategoryImage.resolve(
+            remoteData: subItem["partition"],
+            inheritedData: item["partition"],
+            categoryId:
+                '${subItem["partition"]["id_str"]},${subItem["partition"]["type"]}',
+            categoryName: asT<String?>(subItem["partition"]["title"]) ?? "",
+          ),
         );
         subs.add(subCategory);
       }
@@ -108,12 +108,11 @@ class DouyinSite implements LiveSite {
           id: category.id,
           name: category.name,
           parentId: category.id,
-          pic:
-              DouyinGameArtwork.assetUriForCategory(
-                categoryId: id,
-                categoryName: asT<String?>(item["partition"]["title"]) ?? "",
-              ) ??
-              _pickPartitionImageUrl(item["partition"]),
+          pic: DouyinCategoryImage.resolve(
+            remoteData: item["partition"],
+            categoryId: id,
+            categoryName: asT<String?>(item["partition"]["title"]) ?? "",
+          ),
         ),
       );
       categories.add(category);
@@ -923,55 +922,6 @@ class DouyinSite implements LiveSite {
     }
     return int.tryParse(stringBuffer.toString()) ??
         Random().nextInt(1000000000);
-  }
-
-  /// 从 partition 对象里翻出可用的图片地址（抖音字段名不固定，做深度兜底）
-  String? _pickPartitionImageUrl(dynamic data) {
-    if (data == null) {
-      return null;
-    }
-    if (data is String) {
-      final value = data.trim();
-      return value.isEmpty ? null : value;
-    }
-    if (data is List) {
-      for (final item in data) {
-        final value = _pickPartitionImageUrl(item);
-        if (value != null && value.isNotEmpty) {
-          return value;
-        }
-      }
-      return null;
-    }
-    if (data is! Map) {
-      return null;
-    }
-
-    for (final key in const [
-      "icon",
-      "icons",
-      "cover",
-      "background",
-      "avatar_thumb",
-      "image",
-      "image_url",
-      "url",
-      "url_list",
-      "static_icon",
-    ]) {
-      final value = _pickPartitionImageUrl(data[key]);
-      if (value != null && value.isNotEmpty) {
-        return value;
-      }
-    }
-
-    for (final value in data.values) {
-      final resolved = _pickPartitionImageUrl(value);
-      if (resolved != null && resolved.isNotEmpty) {
-        return resolved;
-      }
-    }
-    return null;
   }
 
   /// 抖音首页是 Next.js RSC 数据流：定位 categoryData 后按括号配平取值，

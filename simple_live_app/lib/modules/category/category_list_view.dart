@@ -107,6 +107,10 @@ class CategoryListView extends StatelessWidget {
     var pic = (item.pic ?? "").trim();
     if (pic.isNotEmpty) {
       final isLocalGameArtwork = DouyinGameArtwork.isLocalGameArtwork(pic);
+      final localFallback = tag == 'douyin'
+          ? DouyinGameArtwork.assetUriForCategory(
+              categoryId: item.id, categoryName: item.name)
+          : null;
       return NetImage(
         pic,
         fit: isLocalGameArtwork ? BoxFit.contain : BoxFit.cover,
@@ -115,7 +119,14 @@ class CategoryListView extends StatelessWidget {
         borderRadius: 8,
         // 按图床分站点给 Referer：给 B站图床发抖音的 Referer 会被拒（403）
         headers: _categoryImageHeaders(pic),
-        failedWidget: buildCategoryIconBox(context, item),
+        failedWidget: !isLocalGameArtwork && localFallback != null
+            ? NetImage(localFallback,
+                fit: BoxFit.contain,
+                width: 40,
+                height: 40,
+                borderRadius: 8,
+                failedWidget: buildCategoryIconBox(context, item))
+            : buildCategoryIconBox(context, item),
       );
     }
     return buildCategoryIconBox(context, item);
@@ -154,8 +165,6 @@ class CategoryListView extends StatelessWidget {
       ),
     );
   }
-
-
 
   Widget buildShowMore(AppLiveCategory item) {
     return ShadowCard(
