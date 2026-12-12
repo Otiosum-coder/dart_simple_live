@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:canvas_danmaku/utils/emoji_font.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -19,17 +20,31 @@ class AppColors {
 }
 
 class AppStyle {
+  static const _windowsFontFallback = windowsEmojiFontFallback;
+
+  static String? get _fontFamily =>
+      Platform.isWindows ? 'Microsoft YaHei' : null;
+
+  /// Canvas 自绘文本（如视频弹幕）使用的主字体，与主题保持一致。
+  static String? get danmakuFontFamily => _fontFamily;
+
+  static List<String>? get _fontFamilyFallback =>
+      Platform.isWindows ? _windowsFontFallback : null;
+
   static ThemeData lightTheme = ThemeData(
     colorScheme: AppColors.lightColorScheme,
     useMaterial3: true,
-    fontFamily: Platform.isWindows ? "Microsoft YaHei" : null,
+    fontFamily: _fontFamily,
+    fontFamilyFallback: _fontFamilyFallback,
     visualDensity: VisualDensity.standard,
     appBarTheme: AppBarTheme(
       //elevation: 0,
       centerTitle: true,
-      titleTextStyle: const TextStyle(
+      titleTextStyle: TextStyle(
         fontSize: 16,
         color: AppColors.black333,
+        fontFamily: _fontFamily,
+        fontFamilyFallback: _fontFamilyFallback,
       ),
       foregroundColor: AppColors.black333,
       systemOverlayStyle: SystemUiOverlayStyle.dark.copyWith(
@@ -63,18 +78,22 @@ class AppStyle {
     colorScheme: AppColors.darkColorScheme,
     visualDensity: VisualDensity.standard,
     textTheme: ThemeData.dark().textTheme.apply(
-          fontFamily: Platform.isWindows ? "Microsoft YaHei" : null,
+          fontFamily: _fontFamily,
+          fontFamilyFallback: _fontFamilyFallback,
         ),
     primaryTextTheme: ThemeData().textTheme.apply(
-          fontFamily: Platform.isWindows ? "Microsoft YaHei" : null,
+          fontFamily: _fontFamily,
+          fontFamilyFallback: _fontFamilyFallback,
         ),
     appBarTheme: AppBarTheme(
       //elevation: 0,
 
       centerTitle: true,
-      titleTextStyle: const TextStyle(
+      titleTextStyle: TextStyle(
         fontSize: 16,
         color: Colors.white,
+        fontFamily: _fontFamily,
+        fontFamilyFallback: _fontFamilyFallback,
       ),
       foregroundColor: Colors.white,
       systemOverlayStyle: SystemUiOverlayStyle.light.copyWith(

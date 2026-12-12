@@ -59,6 +59,16 @@ class DouyinDanmaku implements LiveDanmaku {
         "app_name": "douyin_web",
         "version_code": "180800",
         "webcast_sdk_version": "1.3.0",
+    unawaited(
+      Future<void>(() async {
+        await DouyinEmojiAssets.instance.load(
+          () => fetchDouyinEmojiList(
+            cookie: danmakuArgs.cookie,
+            userAgent: DouyinSite.kDefaultUserAgent,
+          ),
+        );
+      }),
+    );
         "update_version_code": "180800",
         "compress": "gzip",
         // "internal_ext":
@@ -173,7 +183,7 @@ class DouyinDanmaku implements LiveDanmaku {
 
   void unPackWebcastChatMessage(List<int> payload) {
     var chatMessage = ChatMessage.fromBuffer(payload);
-    // RTF 图文片段（表情是 image 片段）；拿不到就按 [xxx] token 走本地表情图兜底
+    // RTF 图片优先；纯文本中的 [名称] 使用已加载的在线表情目录。
     final spans = _extractRtfSpans(chatMessage);
     if (spans.isEmpty) {
       _appendTextWithEmojiFallback(spans, chatMessage.content);
@@ -254,29 +264,14 @@ class DouyinDanmaku implements LiveDanmaku {
     return ratio >= 0.25 && ratio <= 4.0 ? ratio : null;
   }
 
-  static final _emojiTokenPattern = RegExp(r'\[[^\[\]]{1,16}\]');
-
-  /// 文本按 [xxx] 切分，能查到本地表情图就替换成图片片段
+  /// 未映射或目录加载失败时，解析器会完整保留表情文本。
   void _appendTextWithEmojiFallback(List<LiveMessageSpan> spans, String text) {
-    if (text.isEmpty) {
-      return;
-    }
-    var start = 0;
-    for (final match in _emojiTokenPattern.allMatches(text)) {
-      final asset = douyinEmojiAssets[match.group(0)];
-      if (asset == null) {
-        // 不移动 start，未收录的标记和周围文字一起保留。
-        continue;
-      }
-      if (match.start > start) {
-        spans.add(LiveMessageSpan.text(text.substring(start, match.start)));
-      }
-      spans.add(LiveMessageSpan.image(asset));
-      start = match.end;
-    }
-    if (start < text.length) {
-      spans.add(LiveMessageSpan.text(text.substring(start)));
-    }
+    spans.addAll(
+      parseDouyinEmojiText(
+        text,
+        imageUrlFor: DouyinEmojiAssets.instance.imageUrlFor,
+      ),
+    );
   }
 
   String? _extractImageUrl(Image image) {

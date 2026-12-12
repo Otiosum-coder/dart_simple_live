@@ -36,6 +36,9 @@ class DanmakuContentPart {
   final String? text;
   final String? imageUrl;
 
+  /// 图片尚无可用帧时显示的原始表情 token。
+  final String? fallbackText;
+
   /// 表情图相对普通表情的放大倍数（B站大表情用）
   final double scale;
 
@@ -47,6 +50,7 @@ class DanmakuContentPart {
     this.imageUrl, [
     this.scale = 1,
     this.ratio = 1,
+    this.fallbackText,
   ]);
 
   const DanmakuContentPart.text(String text) : this._(text, null);
@@ -55,7 +59,8 @@ class DanmakuContentPart {
     String imageUrl, {
     double scale = 1,
     double ratio = 1,
-  }) : this._(null, imageUrl, scale, ratio);
+    String? fallbackText,
+  }) : this._(null, imageUrl, scale, ratio, fallbackText);
 
   bool get isImage => imageUrl != null && imageUrl!.trim().isNotEmpty;
   bool get isText => text != null && text!.isNotEmpty;

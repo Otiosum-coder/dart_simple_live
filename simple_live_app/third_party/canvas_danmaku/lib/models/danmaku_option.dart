@@ -73,6 +73,7 @@ class DanmakuOption {
     bool? showStroke,
     bool? massiveMode,
     bool? safeArea,
+    String? fontFamily,
   }) {
     return DanmakuOption(
       area: area ?? this.area,
@@ -86,6 +87,7 @@ class DanmakuOption {
       showStroke: showStroke ?? this.showStroke,
       massiveMode: massiveMode ?? this.massiveMode,
       safeArea: safeArea ?? this.safeArea,
+      fontFamily: fontFamily ?? this.fontFamily,
     );
   }
 }

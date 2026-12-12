@@ -77,6 +77,9 @@ class LiveMessageSpan {
   final String? text;
   final String? imageUrl;
 
+  /// 图片不可用时显示的原始表情 token；未提供时沿用原有图片行为。
+  final String? fallbackText;
+
   /// 表情图相对普通表情的放大倍数（B站大表情 height 可达 162，普通表情约 48）
   final double? imageScale;
 
@@ -89,9 +92,14 @@ class LiveMessageSpan {
   const LiveMessageSpan.text(this.text)
     : imageUrl = null,
       imageScale = null,
-      imageRatio = null;
-  const LiveMessageSpan.image(this.imageUrl, {this.imageScale, this.imageRatio})
-    : text = null;
+      imageRatio = null,
+      fallbackText = null;
+  const LiveMessageSpan.image(
+    this.imageUrl, {
+    this.imageScale,
+    this.imageRatio,
+    this.fallbackText,
+  }) : text = null;
 
   bool get isImage => imageUrl != null && imageUrl!.trim().isNotEmpty;
   bool get isText => text != null && text!.isNotEmpty;
@@ -101,6 +109,7 @@ class LiveMessageSpan {
     "imageUrl": imageUrl,
     "imageScale": imageScale,
     "imageRatio": imageRatio,
+    "fallbackText": fallbackText,
   };
 }
 

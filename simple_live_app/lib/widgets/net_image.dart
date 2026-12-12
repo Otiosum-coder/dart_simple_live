@@ -11,6 +11,9 @@ class NetImage extends StatelessWidget {
   /// 图片加载失败时显示的兜底组件（不传则显示破图图标）
   final Widget? failedWidget;
 
+  /// 文字兜底可按内容布局，避免被图片的固定宽高裁切。
+  final bool constrainFailedWidget;
+
   /// 附加请求头（部分平台封面/分类图需要 Referer、UA）
   final Map<String, String>? headers;
   const NetImage(this.picUrl,
@@ -19,6 +22,7 @@ class NetImage extends StatelessWidget {
       this.fit = BoxFit.cover,
       this.borderRadius = 0,
       this.failedWidget,
+      this.constrainFailedWidget = true,
       this.headers,
       Key? key})
       : super(key: key);
@@ -45,6 +49,9 @@ class NetImage extends StatelessWidget {
           fit: fit,
           height: height,
           width: width,
+          errorBuilder: failedWidget == null
+              ? null
+              : (_, __, ___) => failedWidget!,
         ),
       );
     }
@@ -67,6 +74,10 @@ class NetImage extends StatelessWidget {
             );
           }
           if (e.extendedImageLoadState == LoadState.failed) {
+            if (failedWidget != null && !constrainFailedWidget) {
+              e.returnLoadStateChangedWidget = true;
+              return failedWidget;
+            }
             return failedWidget ??
                 const Icon(
                   Icons.broken_image,

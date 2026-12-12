@@ -106,8 +106,7 @@ flutter:
   assets:
     - assets/statement.txt
     - assets/images/
-    # 抖音表情包（聊天区/表情渲染用）
-    - assets/images/douyin_emoji/
+    # 抖音表情按需在线加载，不打包静态 PNG。
     - assets/images/douyin_games_webp/
     - assets/icons/
     - assets/lotties/

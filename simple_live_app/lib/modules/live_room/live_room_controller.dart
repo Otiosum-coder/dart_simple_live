@@ -474,6 +474,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 进入/退出全屏（含系统 F11/ESC）时收起全屏输入框，避免输入框残留/焦点错乱
   @override
   void onFullScreenStateReset() {
+                    fallbackText: e.fallbackText,
     showDanmakuInput.value = false;
   }
 

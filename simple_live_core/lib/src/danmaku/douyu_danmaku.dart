@@ -245,8 +245,9 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   DouyuDanmakuArgs danmakuArgs = DouyuDanmakuArgs(roomId: "");
   Completer<void>? _loginCompleter;
 
-  /// 当前房间的表情表（表情名 -> 图片地址），用于把 [表情名] 渲染成图片
-  Map<String, String> _emoticons = const {};
+  /// 当前房间的来源感知表情目录，切房时先退回静态 fallback。
+  DouyuEmoticonCatalog _emoticons = DouyuEmoticonCatalog.commonOnly();
+  final DouyuEmoticonLoadGuard _emoticonLoadGuard = DouyuEmoticonLoadGuard();
 
   @override
   Future start(dynamic args) async {
@@ -262,8 +263,11 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       "斗鱼弹幕：发送能力 canSend=${danmakuArgs.canSend} "
       "${danmakuArgs.sendReadyDesc} 缺字段=${danmakuArgs.missingSendFields}",
     );
-    // 表情表是异步拉的，不能阻塞弹幕连接；拉到之前弹幕先按纯文本显示
-    unawaited(_loadEmoticons(danmakuArgs.roomId));
+    // 切房后立即丢弃上个房间的动态别名；表情目录异步更新，不阻塞 WebSocket。
+    _emoticons = DouyuEmoticonCatalog.commonOnly();
+    final emoticonRoomId = danmakuArgs.roomId;
+    final emoticonGeneration = _emoticonLoadGuard.begin(emoticonRoomId);
+    unawaited(_loadEmoticons(emoticonRoomId, emoticonGeneration));
     // 进房就把发送连接预热好：等你点发送时不用再建连+登录（那一段容易卡 4 秒）
     if (_senderActive) unawaited(_preheatSender());
     // 重连/刷新时会再次调用 start()：必须先关闭旧连接，
@@ -295,20 +299,19 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     webScoketUtils?.connect();
   }
 
-  /// 拉取房间表情表（钻粉专属表情 / 房间表情）
-  ///
-  /// 斗鱼弹幕正文里的 [表情名] 需要靠这张表换成图片；拉取失败就退化成纯文本。
-  Future<void> _loadEmoticons(String roomId) async {
-    if (roomId.isEmpty) {
-      return;
-    }
+  /// 非阻塞加载全局鲨鱼包与当前房间动态表情。
+  /// 旧请求即使晚于切房或 stop 返回，也不能覆盖当前目录。
+  Future<void> _loadEmoticons(String roomId, int generation) async {
+    if (roomId.isEmpty) return;
     try {
-      final items = await DouyuEmoticon.load(
+      final catalog = await DouyuEmoticon.loadCatalog(
         roomId,
         cookie: danmakuArgs.cookie,
       );
-      if (items.isNotEmpty) {
-        _emoticons = items;
+      if (_stopped ||
+          !_emoticonLoadGuard.isCurrent(generation, roomId) ||
+          danmakuArgs.roomId != roomId) {
+        return;
       }
     } catch (e) {
       CoreLog.error(e);
@@ -323,11 +326,19 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     // 必须先建好 completer 再发 loginreq。
     // 之前漏了这行：下面的 await 直接对 null 做 ! → NPE，
     // joinRoom 在 joingroup 之前就中断，表现为「服务器连上了但一条弹幕都收不到」
+        onUpdate: (catalog) {
+          if (!_stopped &&
+              _emoticonLoadGuard.isCurrent(generation, roomId) &&
+              danmakuArgs.roomId == roomId) {
+            _emoticons = catalog;
+          }
+        },
     var login = _loginCompleter = Completer<void>();
     // 按网页版抓包的真实格式（username + uid + ver/aver/ct）
     webScoketUtils?.sendMessage(
       serializeDouyu(
         "type@=loginreq/roomid@=${args.roomId}"
+      _emoticons = catalog;
         "/username@=${args.username}/uid@=${args.uid}"
         "/devid@=${args.devid}/ver@=20220825/aver@=218101901/ct@=0/",
       ),
@@ -389,6 +400,13 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   /// chatres 经常丢失，但广播一定会到）
   Completer<void>? _broadcastCompleter;
   String? _pendingBroadcastText;
+    if (!_stopped && danmakuArgs.roomId.isNotEmpty) {
+      // The previous DFans request may have used an anonymous/old cookie.
+      // Invalidate it and reload against the refreshed permission context.
+      _emoticons = DouyuEmoticonCatalog.commonOnly();
+      final generation = _emoticonLoadGuard.begin(danmakuArgs.roomId);
+      unawaited(_loadEmoticons(danmakuArgs.roomId, generation));
+    }
   DateTime? _lastSendAt;
 
   /// 登录 vk 签名的固定盐值（网页 JS 常量，不是账号密钥）
@@ -921,8 +939,14 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       }
       //斗鱼好像不会返回人气值
       if (type == "chatmsg") {
-        // 屏蔽阴间弹幕
-        if (jsonData["dms"] == null) {
+        // 普通聊天和表情独立报文不保证都携带 dms；按聊天必需字段过滤损坏包。
+        final textValue = jsonData["txt"];
+        final userId = jsonData["uid"]?.toString().trim() ?? "";
+        final userName = jsonData["nn"]?.toString().trim() ?? "";
+        if (textValue is! String ||
+            textValue.isEmpty ||
+            userId.isEmpty ||
+            userName.isEmpty) {
           return;
         }
         var col = int.tryParse(jsonData["col"].toString()) ?? 0;
@@ -931,7 +955,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
             jsonData["uid"]?.toString() == danmakuArgs.uid;
         var txt = jsonData["txt"]?.toString() ?? "";
         // 钻粉专属表情 / 房间表情：正文里的 [表情名] 换成图片
-        var spans = DouyuEmoticon.parseSpans(txt, _emoticons);
+        var spans = DouyuEmoticon.parseCatalogSpans(txt, _emoticons);
         var liveMsg = LiveMessage(
           type: LiveMessageType.chat,
           userName: jsonData["nn"].toString(),
@@ -940,12 +964,10 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
           // 自己发的弹幕：画面弹幕会加描边突出
           isSelf: isSelf,
           spans: spans,
-          imageUrls: spans == null
-              ? null
-              : spans
-                    .where((e) => e.isImage)
-                    .map((e) => e.imageUrl!.trim())
-                    .toList(),
+          imageUrls: spans
+              ?.where((e) => e.isImage)
+              .map((e) => e.imageUrl!.trim())
+              .toList(),
           // 整条弹幕只有表情图片（钻粉表情）时标记出来，供「屏蔽图片表情」过滤
           isRoomEmoji: spans != null && DouyuEmoticon.isOnlyEmoticon(spans),
         );

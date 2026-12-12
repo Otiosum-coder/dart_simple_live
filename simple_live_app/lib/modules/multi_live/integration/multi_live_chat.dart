@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:get/get.dart';
+import 'package:canvas_danmaku/utils/emoji_font.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
@@ -138,14 +139,19 @@ class _ChatLine extends StatelessWidget {
   const _ChatLine({super.key, required this.message});
   final LiveMessage message;
 
-  InlineSpan _emoji(String url, {double scale = 1, double ratio = 1}) {
+  InlineSpan _emoji(String url,
+      {double scale = 1, double ratio = 1, String? fallbackText}) {
     final height = 18 * scale.clamp(.5, 3).toDouble();
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
       child: NetImage(url,
           width: height * ratio.clamp(.5, 4),
           height: height,
-          fit: BoxFit.contain),
+          fit: BoxFit.contain,
+          constrainFailedWidget: false,
+          failedWidget: fallbackText == null
+              ? null
+              : Text(fallbackText, style: const TextStyle(fontSize: 14))),
     );
   }
 
@@ -165,7 +171,9 @@ class _ChatLine extends StatelessWidget {
             for (final part in parts)
               if (part.isImage)
                 _emoji(part.imageUrl!,
-                    scale: part.imageScale ?? 1, ratio: part.imageRatio ?? 1)
+                    scale: part.imageScale ?? 1,
+                    ratio: part.imageRatio ?? 1,
+                    fallbackText: part.fallbackText)
               else
                 TextSpan(text: part.text)
           else ...[
@@ -174,7 +182,8 @@ class _ChatLine extends StatelessWidget {
               _emoji(url),
           ],
         ]),
-        style: theme.textTheme.bodySmall?.copyWith(fontSize: 14, height: 1.4),
+        style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 14, height: 1.4, fontFamilyFallback: emojiFontFallback),
         maxLines: maxLines,
         overflow: maxLines == null ? TextOverflow.clip : TextOverflow.ellipsis);
   }

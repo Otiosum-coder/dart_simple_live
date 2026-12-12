@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:canvas_danmaku/models/danmaku_content_item.dart';
 import 'package:canvas_danmaku/models/danmaku_item.dart';
 import 'package:flutter/material.dart';
+import 'utils/emoji_font.dart';
 
 class SpecialDanmakuPainter extends CustomPainter {
   final double progress;
@@ -77,6 +78,7 @@ class SpecialDanmakuPainter extends CustomPainter {
       fontSize: item.fontSize,
       fontWeight: FontWeight.values[fontWeight],
       fontFamily: fontFamily,
+      fontFamilyFallback: emojiFontFallback,
       shadows: item.hasStroke
           ? [
               Shadow(

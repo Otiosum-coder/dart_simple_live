@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '/models/danmaku_content_item.dart';
+import 'emoji_font.dart';
 
 /// 系统 emoji 相对字号的倍数（emoji 字形约 1.1 倍字号，乘 0.9 与汉字齐平）
 const double _kEmojiFontScale = 0.9;
@@ -116,22 +117,22 @@ class Utils {
           fontSize: fontSize,
           fontWeight: FontWeight.values[fontWeight],
           fontFamily: fontFamily,
+          fontFamilyFallback: emojiFontFallback,
         ),
       ),
       textDirection: TextDirection.ltr,
     );
     try {
       textPainter.layout();
-      final imageSize = fontSize * emojiScale;
       var imageTotalWidth = 0.0;
       var imageMaxSize = 0.0;
       for (final part in parts) {
         if (part.isImage && (part.imageUrl ?? "").trim().isNotEmpty) {
-          final size = imageSize * part.scale;
-          // 表情宽度按素材真实宽高比算，宽扁的表情（如 2333）才不会被压窄
-          imageTotalWidth += size * part.ratio;
-          if (size > imageMaxSize) {
-            imageMaxSize = size;
+          final size = _imagePartSize(
+              part, fontSize, fontWeight, emojiScale, fontFamily);
+          imageTotalWidth += size.width;
+          if (size.height > imageMaxSize) {
+            imageMaxSize = size.height;
           }
         }
       }
@@ -160,8 +161,13 @@ class Utils {
         fontFamily: fontFamily,
         textDirection: TextDirection.ltr,
       ),
-    )..pushStyle(ui.TextStyle(color: content.color, fontFamily: fontFamily));
-    _appendContent(builder, content, fontSize, emojiScale);
+    )..pushStyle(ui.TextStyle(
+        color: content.color,
+        fontFamily: fontFamily,
+        fontFamilyFallback: emojiFontFallback,
+      ));
+    _appendContent(
+        builder, content, fontSize, fontWeight, emojiScale, fontFamily);
     return builder.build()
       ..layout(ui.ParagraphConstraints(width: danmakuWidth));
   }
@@ -187,11 +193,35 @@ class Utils {
         fontFamily: fontFamily,
         textDirection: TextDirection.ltr,
       ),
-    )..pushStyle(ui.TextStyle(foreground: strokePaint, fontFamily: fontFamily));
-    _appendContent(strokeBuilder, content, fontSize, emojiScale);
+    )..pushStyle(ui.TextStyle(
+        foreground: strokePaint,
+        fontFamily: fontFamily,
+        fontFamilyFallback: emojiFontFallback,
+      ));
+    _appendContent(
+        strokeBuilder, content, fontSize, fontWeight, emojiScale, fontFamily);
 
     return strokeBuilder.build()
       ..layout(ui.ParagraphConstraints(width: danmakuWidth));
+  }
+
+  /// Small Douyu composer sprites are pixel art (22x22 source pixels). When
+  /// enlarged, bilinear filtering blends adjacent sprite pixels and makes the
+  /// edges look soft. Keep that pixel art crisp, while preserving the existing
+  /// smooth filtering for larger photos/illustrations and downscaled images.
+  @visibleForTesting
+  static FilterQuality emojiImageFilterQuality(
+    ui.Image image,
+    Size destinationSize,
+  ) {
+    const pixelArtMaxDimension = 24;
+    final isSmallPixelArt = image.width <= pixelArtMaxDimension &&
+        image.height <= pixelArtMaxDimension;
+    final isEnlarged = destinationSize.width > image.width ||
+        destinationSize.height > image.height;
+    return isSmallPixelArt && isEnlarged
+        ? FilterQuality.none
+        : FilterQuality.medium;
   }
 
   static void drawEmojiImages(
@@ -201,24 +231,57 @@ class Utils {
     Offset offset,
     Map<String, ui.Image> imageCache,
   ) {
-    final imageUrls = imageUrlsForContent(content);
-    if (imageUrls.isEmpty) {
-      return;
-    }
+    final parts = contentParts(content).where((part) => part.isImage).toList();
+    if (parts.isEmpty) return;
     final boxes = paragraph.getBoxesForPlaceholders();
-    final paint = Paint()..filterQuality = FilterQuality.medium;
-    for (var i = 0; i < imageUrls.length && i < boxes.length; i++) {
-      final image = imageCache[imageUrls[i]];
-      if (image == null) {
-        continue;
-      }
+    for (var i = 0; i < parts.length && i < boxes.length; i++) {
+      final part = parts[i];
+      final image = imageCache[normalizeImageUrl(part.imageUrl!)];
       final box = boxes[i];
-      final dst = Rect.fromLTRB(
+      final bounds = Rect.fromLTRB(
         offset.dx + box.left,
         offset.dy + box.top,
         offset.dx + box.right,
         offset.dy + box.bottom,
       );
+      if (image == null) {
+        final fallback = part.fallbackText;
+        if (fallback == null || fallback.isEmpty) continue;
+        final painter = TextPainter(
+          text: TextSpan(
+            text: fallback,
+            style: TextStyle(
+              color: content.color,
+              fontSize: bounds.height,
+              fontFamilyFallback: emojiFontFallback,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        );
+        try {
+          painter.layout();
+          final fit = applyBoxFit(BoxFit.contain, painter.size, bounds.size);
+          final scale = fit.destination.width / painter.width;
+          canvas.save();
+          canvas.translate(bounds.left,
+              bounds.top + (bounds.height - fit.destination.height) / 2);
+          canvas.scale(scale);
+          painter.paint(canvas, Offset.zero);
+          canvas.restore();
+        } finally {
+          painter.dispose();
+        }
+        continue;
+      }
+      // 回退 token 可能比图片宽；加载成功后图片仍按原比例居中显示。
+      final imageWidth = bounds.height * part.ratio;
+      final dst = part.fallbackText?.isNotEmpty == true
+          ? Rect.fromLTWH(bounds.center.dx - imageWidth / 2, bounds.top,
+              imageWidth, bounds.height)
+          : bounds;
+      final paint = Paint()
+        ..filterQuality = emojiImageFilterQuality(image, dst.size);
       canvas.drawImageRect(
         image,
         Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
@@ -275,13 +338,42 @@ class Utils {
         .toList();
   }
 
+  // 为回退文字一次性预留宽度，首帧到达时无需重排弹幕或改变轨道速度。
+  static Size _imagePartSize(DanmakuContentPart part, double fontSize,
+      int fontWeight, double emojiScale, String? fontFamily) {
+    final height = fontSize * emojiScale * part.scale;
+    final width = height * part.ratio;
+    final fallback = part.fallbackText;
+    if (fallback == null || fallback.isEmpty) return Size(width, height);
+    final painter = TextPainter(
+      text: TextSpan(
+        text: fallback,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.values[fontWeight],
+          fontFamily: fontFamily,
+          fontFamilyFallback: emojiFontFallback,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    );
+    try {
+      painter.layout();
+      return Size(painter.width > width ? painter.width : width, height);
+    } finally {
+      painter.dispose();
+    }
+  }
+
   static void _appendContent(
     ui.ParagraphBuilder builder,
     DanmakuContentItem content,
     double fontSize,
+    int fontWeight,
     double emojiScale,
+    String? fontFamily,
   ) {
-    final imageSize = fontSize * emojiScale;
     for (final part in contentParts(content)) {
       if (part.isText) {
         // 文字里混的系统 emoji 单独降一档字号（它不是图片，走字体渲染）
@@ -296,10 +388,11 @@ class Utils {
           }
         }
       } else if (part.isImage && (part.imageUrl ?? "").trim().isNotEmpty) {
-        final size = imageSize * part.scale;
+        final size =
+            _imagePartSize(part, fontSize, fontWeight, emojiScale, fontFamily);
         builder.addPlaceholder(
-          size * part.ratio,
-          size,
+          size.width,
+          size.height,
           ui.PlaceholderAlignment.middle,
         );
       }

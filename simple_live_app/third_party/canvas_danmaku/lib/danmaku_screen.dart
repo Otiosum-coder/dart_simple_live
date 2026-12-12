@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:canvas_danmaku/utils/emoji_image_cache.dart';
+import 'utils/emoji_font.dart';
 import 'package:canvas_danmaku/utils/utils.dart';
 import 'package:flutter/material.dart';
 import 'models/danmaku_item.dart';
@@ -195,6 +196,7 @@ class _DanmakuScreenState extends State<DanmakuScreen>
             fontSize: content.fontSize,
             fontWeight: FontWeight.values[_option.fontWeight],
             fontFamily: _option.fontFamily,
+            fontFamilyFallback: emojiFontFallback,
             shadows: content.hasStroke
                 ? [
                     Shadow(

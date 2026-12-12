@@ -1,5 +1,11 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:canvas_danmaku/utils/emoji_font.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,7 +32,9 @@ LiveMessage _message(String name, String text, {bool emoji = false}) =>
             : null);
 
 Future<LiveRoomController> _mount(WidgetTester tester,
-    {required TargetPlatform platform, required List<String> copied}) async {
+    {required TargetPlatform platform,
+    required List<String> copied,
+    GlobalKey? boundaryKey}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(800, 600);
   final room = LiveRoomController(
@@ -56,15 +64,78 @@ Future<LiveRoomController> _mount(WidgetTester tester,
       theme: AppStyle.lightTheme.copyWith(platform: platform),
       navigatorObservers: [FlutterSmartDialog.observer],
       builder: FlutterSmartDialog.init(),
-      home:
-          Scaffold(body: MultiLiveChat(room: room, send: (_) async => null))));
+      home: RepaintBoundary(
+          key: boundaryKey,
+          child: Scaffold(
+              body: MultiLiveChat(room: room, send: (_) async => null)))));
   await tester.pumpAndSettle();
   return room;
 }
 
 Finder get _richLine => find.textContaining('旧昵称：', findRichText: true);
 
+Future<Uint8List> _captureChat(GlobalKey key, {String? output}) async {
+  final boundary =
+      key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+  final image = await boundary.toImage(pixelRatio: 1);
+  try {
+    final data = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    if (output != null) {
+      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      await File(output).parent.create(recursive: true);
+      await File(output).writeAsBytes(png.buffer.asUint8List());
+    }
+    return Uint8List.fromList(data.buffer.asUint8List());
+  } finally {
+    image.dispose();
+  }
+}
+
+int _colorPixels(Uint8List pixels, int width, Rect bounds) {
+  var colorful = 0;
+  final left = bounds.left.floor().clamp(0, width);
+  final right = bounds.right.ceil().clamp(0, width);
+  final top = bounds.top.floor().clamp(0, 600);
+  final bottom = bounds.bottom.ceil().clamp(0, 600);
+  for (var y = top; y < bottom; y++) {
+    for (var x = left; x < right; x++) {
+      final i = (y * width + x) * 4;
+      if ((pixels[i] - pixels[i + 1]).abs() > 20 ||
+          (pixels[i + 1] - pixels[i + 2]).abs() > 20) {
+        colorful++;
+      }
+    }
+  }
+  return colorful;
+}
+
 void main() {
+  testWidgets('Windows chat paints 🥷 after Chinese text', (tester) async {
+    if (!Platform.isWindows) return;
+    final loader = FontLoader(bundledEmojiFont)
+      ..addFont(
+          rootBundle.load('packages/canvas_danmaku/fonts/NotoColorEmoji.ttf'));
+    await loader.load();
+    final boundaryKey = GlobalKey();
+    final room = await _mount(tester,
+        platform: TargetPlatform.windows, copied: [], boundaryKey: boundaryKey);
+    room.messages.assignAll([_message('忍者', '我忍□我忍□')]);
+    await tester.pumpAndSettle();
+    final missing = find.textContaining('忍者：我忍□我忍□', findRichText: true);
+    final controlPixels =
+        (await tester.runAsync(() => _captureChat(boundaryKey)))!;
+    expect(_colorPixels(controlPixels, 800, tester.getRect(missing)),
+        lessThan(20));
+
+    room.messages.assignAll([_message('忍者', '我忍🥷我忍🥷')]);
+    await tester.pumpAndSettle();
+    final line = find.textContaining('忍者：我忍🥷我忍🥷', findRichText: true);
+    expect(line, findsOneWidget);
+    final pixels = (await tester.runAsync(() => _captureChat(boundaryKey,
+        output: 'build/emoji-proof/ninja-chat.png')))!;
+    expect(_colorPixels(pixels, 800, tester.getRect(line)), greaterThan(20));
+  });
+
   for (final buttons in [kPrimaryMouseButton, kSecondaryMouseButton]) {
     for (final full in [false, true]) {
       testWidgets(

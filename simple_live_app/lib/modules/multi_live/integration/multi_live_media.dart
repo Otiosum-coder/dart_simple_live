@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/player/player_scale.dart';
@@ -113,6 +114,7 @@ class _EmbeddedDanmakuState extends State<_EmbeddedDanmaku> {
         duration: settings.danmuSpeed.value.toInt(),
         opacity: settings.danmuOpacity.value,
         fontWeight: settings.danmuFontWeight.value,
+        fontFamily: AppStyle.danmakuFontFamily,
       ),
     );
   }

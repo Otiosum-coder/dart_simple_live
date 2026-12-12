@@ -878,6 +878,13 @@ class LiveRoomPage extends GetView<LiveRoomController> {
                 width: width,
                 height: height,
                 fit: BoxFit.contain,
+                constrainFailedWidget: false,
+                failedWidget: span.fallbackText == null
+                    ? null
+                    : Text(
+                        span.fallbackText!,
+                        style: textStyle.copyWith(fontSize: textSize),
+                      ),
               ),
             ),
           ),

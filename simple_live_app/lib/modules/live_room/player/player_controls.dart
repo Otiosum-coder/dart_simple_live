@@ -795,6 +795,7 @@ Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
       opacity: AppSettingsController.instance.danmuOpacity.value,
       //strokeWidth: AppSettingsController.instance.danmuStrokeWidth.value,
       fontWeight: AppSettingsController.instance.danmuFontWeight.value,
+      fontFamily: AppStyle.danmakuFontFamily,
     ),
   );
   return Positioned.fill(
