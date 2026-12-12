@@ -138,13 +138,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 读取版本号
+      - name: 读取 Windows 四段版本号
         id: version
         shell: bash
         run: |
-          V=$(grep -m1 '^version:' simple_live_app/pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
-          echo "VERSION=${V:-dev}" >> "$GITHUB_OUTPUT"
-          echo "本次版本：${V:-dev}"
+          WINDOWS_PACKAGE_VERSION=$(bash simple_live_app/windows/packaging/windows_version.sh)
+          echo "VERSION=$WINDOWS_PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "本次 Windows 版本：$WINDOWS_PACKAGE_VERSION"
 
       - uses: subosito/flutter-action@v2
         with:

@@ -1,10 +1,17 @@
 #define AppName "Simple Live"
 #define ReleasePageURL "https://github.com/Otiosum-coder/dart_simple_live/releases"
 #ifndef AppVersion
-  #define AppVersion "0.0.0"
+  #error "AppVersion must be defined as a four-part Windows numeric version"
 #endif
 #ifndef AppSourceDir
   #error "AppSourceDir must be defined"
+#endif
+#define SourceAppVersion GetVersionNumbersString(AppSourceDir + "\simple_live_app.exe")
+#if SourceAppVersion == ""
+  #error "Source executable has no numeric version resource"
+#endif
+#if AppVersion != SourceAppVersion
+  #error "AppVersion must exactly match the source executable numeric version (major.minor.patch.build)"
 #endif
 #ifndef OutputDir
   #define OutputDir "."
