@@ -195,15 +195,27 @@ class _EmbeddedVideoState extends State<_EmbeddedVideo>
           !room.isClosed &&
           !room.playerClosing) {
         _pending = false;
+        final delay = room.playbackDelay;
         if (_shouldPause) {
-          if (!player.state.playing) continue;
+          // 内部正为延迟暂停时也记下恢复意图，但撤销旧调节任务的恢复权限。
+          final delayWasPlaying = delay?.ownsPause == true;
+          delay?.setSuspended(true);
+          if (!player.state.playing) {
+            _pausedByLifecycle = _pausedByLifecycle || delayWasPlaying;
+            continue;
+          }
           await room.runPlayerOperation(player.pause);
           if (mounted && !_detached && !room.isClosed && !room.playerClosing) {
             _pausedByLifecycle = !player.state.playing;
           }
-        } else if (_pausedByLifecycle) {
-          _pausedByLifecycle = false;
-          if (!player.state.playing) await room.runPlayerOperation(player.play);
+        } else {
+          delay?.setSuspended(false);
+          if (_pausedByLifecycle) {
+            _pausedByLifecycle = false;
+            if (!player.state.playing) {
+              await room.runPlayerOperation(player.play);
+            }
+          }
         }
       }
     } catch (_) {

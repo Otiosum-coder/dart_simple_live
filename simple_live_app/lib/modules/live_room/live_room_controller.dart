@@ -29,6 +29,7 @@ import 'package:simple_live_app/services/huya_account_service.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart';
+import 'player/delay/room_playback_delay.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/follow_service.dart';
@@ -74,10 +75,18 @@ class _PendingSend {
   bool shown = false;
 }
 
-class LiveRoomController extends PlayerController with WidgetsBindingObserver {
+class LiveRoomController extends PlayerController
+    with WidgetsBindingObserver, RoomPlaybackDelay {
   final Site pSite;
   final String pRoomId;
   late LiveDanmaku liveDanmaku;
+  @override
+  bool get delayHostClosing => isClosed || _roomClosing || playerClosing;
+  @override
+  bool get delayInBackground => isBackground;
+  @override
+  Future<void> reopenPlaybackForDelay() => initPlaylist();
+
   LiveRoomController({
     required this.pSite,
     required this.pRoomId,
@@ -1015,6 +1024,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 加载直播间信息
   Future<void> loadData() async {
     if (isClosed || _roomClosing) return;
+    delaySourceChanging();
     final generation = ++_roomLoadGeneration;
     final requestedSite = site;
     final requestedRoomId = roomId;
@@ -1237,7 +1247,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Future<void> initPlaylist() {
     if (isClosed || _roomClosing || playerClosing) return Future<void>.value();
     _playlistRevision++;
+    delaySourceChanging();
     return _playlistFuture ??= runPlayerOperation(() async {
+      await drainPlaybackDelay();
       try {
         var revision = -1;
         while (!isClosed &&
@@ -1309,6 +1321,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (!isCurrent()) return;
     // 每次重新拉流后都要重新应用「只播放声音」（切线路/清晰度会重置）
     await applyAudioOnly();
+    if (!isCurrent()) return;
+    delaySourceReady();
     _lastOpenTime = DateTime.now();
     // 起播成功后（重新）启动画面卡死看门狗
     if (!embedded) _startStallWatchdog();
@@ -2250,6 +2264,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       return;
     }
 
+    delaySourceChanging();
     final generation = ++_roomLoadGeneration;
     rxSite.value = site;
     rxRoomId.value = roomId;
@@ -2303,16 +2318,18 @@ ${error?.stackTrace}''');
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
 
-    if (state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       Log.d("进入后台");
       //进入后台，关闭弹幕
       danmakuController?.clear();
       isBackground = true;
+      updateDelayBackground();
     } else
     //返回前台
     if (state == AppLifecycleState.resumed) {
       Log.d("返回前台");
       isBackground = false;
+      updateDelayBackground();
     }
   }
 

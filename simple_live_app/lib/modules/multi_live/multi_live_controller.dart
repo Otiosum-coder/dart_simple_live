@@ -28,6 +28,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
     required ValueChanged<String> notice,
     MultiLiveRoomBatchPicker? pickRooms,
     MultiLiveRoomBuilder? settingsBuilder,
+    MultiLiveRoomBuilder? delaySettingsBuilder,
     MultiLiveSessionFactory? sessionFactory,
   })  : _policy = policy,
         _sites = Map.unmodifiable(sites),
@@ -38,6 +39,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
         _chatBuilder = chatBuilder,
         _notice = notice,
         _settingsBuilder = settingsBuilder,
+        _delaySettingsBuilder = delaySettingsBuilder,
         _factory = sessionFactory ?? MultiLiveRoomSession.new {
     _writer = MultiLiveWorkspaceWriter(
         store: store, onWriteError: () => _show('无法保存多开布局'));
@@ -51,6 +53,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   bool _batchPicking = false;
   final MultiLiveRoomBuilder _roomBuilder;
   final MultiLiveRoomBuilder? _settingsBuilder;
+  final MultiLiveRoomBuilder? _delaySettingsBuilder;
   final MultiLiveChatBuilder _chatBuilder;
   final ValueChanged<String> _notice;
   final MultiLiveSessionFactory _factory;
@@ -109,6 +112,9 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
             settingsBuilder: _settingsBuilder == null
                 ? null
                 : (context) => _settingsBuilder!(context, session),
+            delaySettingsBuilder: _delaySettingsBuilder == null
+                ? null
+                : (context) => _delaySettingsBuilder!(context, session),
             reloading: _reloadingRoomIds.contains(session.id),
             durationBuilder: (context) {
               final room = session.room;

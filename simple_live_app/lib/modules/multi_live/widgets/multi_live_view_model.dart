@@ -59,6 +59,7 @@ class MultiLiveTileData {
       required this.danmakuVisible,
       required this.bodyBuilder,
       this.settingsBuilder,
+      this.delaySettingsBuilder,
       this.reloading = false,
       this.durationBuilder});
   final String id;
@@ -72,6 +73,7 @@ class MultiLiveTileData {
   /// own session; changing layout/selection never reconstructs this builder.
   final WidgetBuilder bodyBuilder;
   final WidgetBuilder? settingsBuilder;
+  final WidgetBuilder? delaySettingsBuilder;
 
   /// 该房间是否正在重新加载。
   final bool reloading;

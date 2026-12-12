@@ -13,6 +13,7 @@ import '../session/multi_live_room_session.dart';
 import '../storage/multi_live_workspace_store.dart';
 import '../widgets/multi_live_fullscreen_control.dart';
 import 'multi_live_chat.dart';
+import 'multi_live_delay_settings_panel.dart';
 import 'multi_live_media.dart';
 import 'multi_live_fullscreen.dart';
 import 'multi_live_mobile_fullscreen.dart';
@@ -85,6 +86,8 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
           roomBuilder: (_, session) => MultiLiveMedia(room: session.room!),
           settingsBuilder: (_, session) =>
               MultiLivePlaybackSettings(room: session.room!),
+          delaySettingsBuilder: (_, session) =>
+              MultiLiveDelaySettingsPanel(room: session.room!),
           chatBuilder: (_, session, send) =>
               MultiLiveChat(room: session.room!, send: send),
           notice: _notice,

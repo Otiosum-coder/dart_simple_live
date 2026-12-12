@@ -77,7 +77,8 @@ class FakeModel extends ChangeNotifier implements MultiLiveViewModel {
           danmakuVisible: danmaku[id] ?? true,
           bodyBuilder: (_) =>
               Probe(id: id, created: created, destroyed: destroyed),
-          settingsBuilder: (_) => Center(child: Text('settings:$id'))))
+          settingsBuilder: (_) => Center(child: Text('settings:$id')),
+          delaySettingsBuilder: (_) => Center(child: Text('delay:$id'))))
       .toList();
   @override
   WidgetBuilder? get selectedRoomChatBuilder => selectedRoomId == null
@@ -299,7 +300,22 @@ void main() {
     await tester.pump();
     expect(model.danmaku['room1'], isFalse);
     await roomMenu(tester, 'room1', '清晰度与线路');
+    expect(find.text('房间 1 · 清晰度与线路'), findsOneWidget);
     expect(find.text('settings:room1'), findsOneWidget);
+    expect(find.text('delay:room1'), findsNothing);
+    await tester.tap(find.byTooltip('关闭设置'));
+    await tester.pumpAndSettle();
+    await roomMenu(tester, 'room1', '延迟调整');
+    expect(find.text('房间 1 · 延迟调整'), findsOneWidget);
+    expect(
+        tester
+            .getSize(
+                find.byKey(const ValueKey('multi-live-delay-settings-shell')))
+            .height,
+        lessThan(500));
+    expect(find.text('delay:room1'), findsOneWidget);
+    expect(find.text('delay:room0'), findsNothing);
+    expect(find.text('settings:room1'), findsNothing);
     await tester.tap(find.byTooltip('关闭设置'));
     await tester.pumpAndSettle();
     await roomMenu(tester, 'room0', '更换房间');
