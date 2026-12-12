@@ -12,6 +12,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/services/windows_desktop_service.dart';
+import 'package:window_manager/window_manager.dart';
 
 typedef TextValidate = bool Function(String text);
 
@@ -398,7 +400,16 @@ class Utils {
       cancel: "退出",
     );
     if (!result) {
-      exit(0);
+      if (Platform.isWindows) {
+        final desktop = WindowsDesktopService.maybe;
+        if (desktop != null) {
+          await desktop.requestQuit();
+        } else {
+          await windowManager.destroy();
+        }
+      } else {
+        exit(0);
+      }
     }
   }
 

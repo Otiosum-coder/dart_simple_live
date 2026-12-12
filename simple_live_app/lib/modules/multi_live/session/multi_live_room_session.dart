@@ -77,8 +77,13 @@ class MultiLiveRoomSession extends ChangeNotifier {
   Future<void>? _initializeFuture;
   Future<void>? _closeFuture;
   Future<void>? _driverCloseFuture;
-  Future<void> _closeDriver() =>
-      _driverCloseFuture ??= _driver?.close() ?? Future<void>.value();
+  Future<void> _closeDriver() => _driverCloseFuture ??=
+      Future<void>.sync(() async {
+        await _driver?.close();
+      }).catchError((Object error, StackTrace stack) {
+        _driverCloseFuture = null;
+        Error.throwWithStackTrace(error, stack);
+      });
   Future<void> _operations = Future<void>.value();
 
   Future<void> initialize() {
@@ -90,7 +95,7 @@ class MultiLiveRoomSession extends ChangeNotifier {
     try {
       final driver = _driver = _driverFactory(_spec);
       _bindMetadata();
-      await driver.setSenderActive(false);
+      await _setSenderActive(driver, false);
       if (_closed) return;
       await driver.initialize();
       if (_closed) return;
@@ -99,7 +104,7 @@ class MultiLiveRoomSession extends ChangeNotifier {
       if (_closed) return;
       await driver.setDanmakuVisible(_spec.danmakuVisible);
       if (_closed) return;
-      await driver.setSenderActive(_senderActive);
+      await _setSenderActive(driver, _senderActive);
       if (_closed) return;
       _initialized = true;
       notifyListeners();
@@ -220,10 +225,24 @@ class MultiLiveRoomSession extends ChangeNotifier {
     return _queueSettings(danmaku: true);
   }
 
+  bool _senderReleased = false;
+
+  Future<void> _setSenderActive(
+      MultiLiveRoomDriver driver, bool active) async {
+    if (active) _senderReleased = false;
+    await driver.setSenderActive(active);
+    _senderReleased = !active;
+  }
+
   Future<void> setSenderActive(bool active) {
     if (_closed) return Future<void>.value();
     _senderActive = active;
-    return _enqueue((driver) => driver.setSenderActive(_senderActive));
+    return _enqueue((driver) => _setSenderActive(driver, _senderActive));
+  }
+
+  Future<void> _closeSender() async {
+    if (_senderReleased || _driver == null) return;
+    await _setSenderActive(_driver!, false);
   }
 
   Future<String?> sendDanmaku(String text, {bool Function()? isCurrent}) async {
@@ -238,14 +257,19 @@ class MultiLiveRoomSession extends ChangeNotifier {
 
   Future<void> close() {
     if (_closeFuture != null) return _closeFuture!;
-    _closed = true;
-    _completePendingSettings();
-    _detailWorker?.dispose();
-    _detailWorker = null;
-    _metadataRoom = null;
-    _initialized = false;
-    notifyListeners();
-    return _closeFuture = _close();
+    if (!_closed) {
+      _closed = true;
+      _completePendingSettings();
+      _detailWorker?.dispose();
+      _detailWorker = null;
+      _metadataRoom = null;
+      _initialized = false;
+      notifyListeners();
+    }
+    return _closeFuture = _close().catchError((Object error, StackTrace stack) {
+      _closeFuture = null;
+      Error.throwWithStackTrace(error, stack);
+    });
   }
 
   Future<void> _close() async {
@@ -253,7 +277,8 @@ class MultiLiveRoomSession extends ChangeNotifier {
       await _initializeFuture;
     } catch (_) {/* failed initialization cleaned up */}
     await _operations;
-    await _closeDriver();
+    // 各自保留成功结果；发送器失败也必须等播放器完成，下一次只重试失败项。
+    await Future.wait<void>([_closeSender(), _closeDriver()]);
   }
 }
 
@@ -269,7 +294,6 @@ class _LiveRoomDriver implements MultiLiveRoomDriver {
   late final LiveRoomController _room;
   @override
   LiveRoomController get room => _room;
-  Future<void>? _closeFuture;
   @override
   Future<void> initialize() async {
     _room.onStart();
@@ -288,5 +312,5 @@ class _LiveRoomDriver implements MultiLiveRoomDriver {
   @override
   Future<String?> sendDanmaku(String text) => _room.sendDanmaku(text);
   @override
-  Future<void> close() => _closeFuture ??= _room.closeRoom();
+  Future<void> close() => _room.closeRoom();
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,6 +19,7 @@ import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/douyin_account_service.dart';
 import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_app/services/huya_account_service.dart';
+import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:udp/udp.dart';
 import 'package:shelf/shelf.dart' as shelf;
 import 'package:shelf/shelf_io.dart' as shelf_io;
@@ -25,6 +27,108 @@ import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
 
 class SyncService extends GetxService {
+  SyncService({
+    Future<UDP> Function()? bindUdp,
+    Future<HttpServer> Function(shelf.Handler handler)? bindHttp,
+  })  : _bindUdp = bindUdp ?? _defaultBindUdp,
+        _bindHttp = bindHttp ?? _defaultBindHttp;
+
+  final Future<UDP> Function() _bindUdp;
+  final Future<HttpServer> Function(shelf.Handler handler) _bindHttp;
+  StreamSubscription<Datagram?>? _udpSubscription;
+  Future<void>? _udpInitialization;
+  Future<void>? _httpInitialization;
+  Future<void>? _shutdownFuture;
+  final Map<Future<dynamic>, String> _pendingTasks = {};
+  int _nextTaskId = 0;
+  bool _shuttingDown = false;
+
+  bool get _active => !_shuttingDown && !isClosed;
+
+  static Future<UDP> _defaultBindUdp() =>
+      UDP.bind(Endpoint.any(port: const Port(udpPort)));
+
+  static Future<HttpServer> _defaultBindHttp(shelf.Handler handler) =>
+      shelf_io.serve(handler, InternetAddress.anyIPv4, httpPort);
+
+  void _syncShutdownLog(String message) {
+    try {
+      Log.d(message);
+    } catch (_) {
+      // 诊断日志故障不能改变同步服务的关闭行为。
+    }
+  }
+
+  void _syncShutdownError(String message, StackTrace stackTrace) {
+    try {
+      Log.e(message, stackTrace);
+    } catch (_) {
+      // 诊断日志故障不能改变同步服务的关闭行为。
+    }
+  }
+
+  Future<T> _traceSyncTask<T>(
+    String label,
+    FutureOr<T> Function() operation, {
+    bool includeErrorMessage = true,
+  }) {
+    final elapsed = Stopwatch()..start();
+    _syncShutdownLog('[SyncShutdown] $label started');
+    return Future<T>.sync(operation).then<T>(
+      (value) {
+        _syncShutdownLog(
+            '[SyncShutdown] $label completed in ${elapsed.elapsedMilliseconds}ms');
+        return value;
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        final detail = includeErrorMessage ? ': $error' : '';
+        _syncShutdownError(
+          '[SyncShutdown] $label failed in ${elapsed.elapsedMilliseconds}ms '
+          '(${error.runtimeType})$detail',
+          stackTrace,
+        );
+        Error.throwWithStackTrace(error, stackTrace);
+      },
+    );
+  }
+
+  Future<T> _track<T>(
+    String name,
+    FutureOr<T> Function() work, {
+    bool includeErrorMessage = true,
+  }) {
+    final label = '$name #${++_nextTaskId}';
+    late final Future<T> task;
+    task = _traceSyncTask<T>(
+      'task $label',
+      work,
+      includeErrorMessage: includeErrorMessage,
+    ).whenComplete(() => _pendingTasks.remove(task));
+    _pendingTasks[task] = label;
+    return task;
+  }
+
+  void _background(Future<void> work) {
+    unawaited(work.catchError((Object error, StackTrace stack) {
+      Log.logPrint('同步后台任务失败: $error');
+    }));
+  }
+
+  shelf.Response _stoppingResponse() => shelf.Response(503,
+      body:
+          json.encode({'status': false, 'message': 'service is shutting down'}),
+      headers: {'Content-Type': 'application/json'});
+
+  FutureOr<shelf.Response> _dispatch(
+      shelf.Handler handler, shelf.Request request) {
+    if (!_active) return _stoppingResponse();
+    return _track<shelf.Response>(
+      'HTTP request',
+      () => handler(request),
+      includeErrorMessage: false,
+    );
+  }
+
   static SyncService get instance => Get.find<SyncService>();
 
   UDP? udp;
@@ -42,21 +146,35 @@ class SyncService extends GetxService {
 
   @override
   void onInit() {
+    if (!_active) return;
     Log.d('TVService init');
     deviceId = (const Uuid().v4()).split('-').first;
-    listenUDP();
-    initServer();
+    _background(listenUDP());
+    _background(initServer());
     super.onInit();
   }
 
   /// 监听其他端UDP广播的回复
-  void listenUDP() async {
-    udp = await UDP.bind(Endpoint.any(port: const Port(udpPort)));
-    udp!.asStream().listen(listenUdp);
+  Future<void> listenUDP() {
+    if (!_active) return Future<void>.value();
+    return _udpInitialization ??= _track<void>(
+      'UDP listener initialization',
+      () async {
+        final socket = await _bindUdp();
+        if (!_active) {
+          await _traceSyncTask<void>(
+              'late UDP socket close', () => socket.close());
+          return;
+        }
+        udp = socket;
+        _udpSubscription = socket.asStream().listen(listenUdp);
+      },
+    );
   }
 
   void listenUdp(Datagram? datagram) {
-    var str = String.fromCharCodes(datagram!.data);
+    if (!_active || datagram == null) return;
+    var str = String.fromCharCodes(datagram.data);
     Log.i("Received: $str from ${datagram.address}:${datagram.port}");
     if (str.startsWith('{') && str.endsWith('}')) {
       var data = json.decode(str);
@@ -68,7 +186,7 @@ class SyncService extends GetxService {
       if (data["type"] == "hello") {
         //如果http服务已经启动，就回复自己的信息
         if (httpRunning.value) {
-          sendInfo();
+          _background(sendInfo());
         }
         return;
       }
@@ -93,43 +211,52 @@ class SyncService extends GetxService {
   }
 
   /// 发送UDP广播至其他端
-  void sendHello() async {
-    await udp!.send(
-      json.encode({
-        "id": deviceId,
-        "type": "hello",
-      }).codeUnits,
-      Endpoint.broadcast(
-        port: const Port(udpPort),
-      ),
-    );
-    Log.i("send udp: hello");
+  Future<void> sendHello() {
+    final socket = udp;
+    if (!_active || socket == null) return Future<void>.value();
+    return _track<void>('UDP hello broadcast', () async {
+      await socket.send(
+        json.encode({
+          "id": deviceId,
+          "type": "hello",
+        }).codeUnits,
+        Endpoint.broadcast(
+          port: const Port(udpPort),
+        ),
+      );
+      Log.i("send udp: hello");
+    });
   }
 
   /// UDP广播自身信息
-  void sendInfo() async {
-    //var ip = await getLocalIP();
+  Future<void> sendInfo() {
+    final socket = udp;
+    if (!_active || socket == null) return Future<void>.value();
+    return _track<void>('UDP device info broadcast', () async {
+      //var ip = await getLocalIP();
 
-    var name = await getDeviceName();
+      var name = await getDeviceName();
+      if (!_active || !identical(udp, socket)) return;
 
-    var data = {
-      "id": deviceId,
-      "type": Platform.operatingSystem,
-      //'version': Utils.packageInfo.version,
-      "name": name,
-      // 带上关注数量，方便用户在同步时判断该用哪边的数据
-      "followCount": DBService.instance.getFollowList().length,
-      //"address": ip,
-      //"port": httpPort,
-    };
+      var data = {
+        "id": deviceId,
+        "type": Platform.operatingSystem,
+        //'version': Utils.packageInfo.version,
+        "name": name,
+        // 带上关注数量，方便用户在同步时判断该用哪边的数据
+        "followCount": DBService.instance.getFollowList().length,
+        //"address": ip,
+        //"port": httpPort,
+      };
 
-    await udp!.send(
-      json.encode(data).codeUnits,
-      Endpoint.broadcast(
-        port: const Port(udpPort),
-      ),
-    );
-    Log.i("send udp info: $data");
+      await socket.send(
+        json.encode(data).codeUnits,
+        Endpoint.broadcast(
+          port: const Port(udpPort),
+        ),
+      );
+      Log.i("send udp info: $data");
+    });
   }
 
   Future<String> getDeviceName() async {
@@ -154,8 +281,9 @@ class SyncService extends GetxService {
   }
 
   void refreshClients() {
+    if (!_active) return;
     scanClients.clear();
-    sendHello();
+    _background(sendHello());
   }
 
   /// 读取本地IP
@@ -192,7 +320,13 @@ class SyncService extends GetxService {
   }
 
   /// 初始化HTTP服务
-  void initServer() async {
+  Future<void> initServer() {
+    if (!_active) return Future<void>.value();
+    return _httpInitialization ??=
+        _track<void>('HTTP server initialization', _startServer);
+  }
+
+  Future<void> _startServer() async {
     try {
       var serverRouter = Router();
       serverRouter.get('/', _helloRequest);
@@ -208,22 +342,29 @@ class SyncService extends GetxService {
       serverRouter.post('/sync/account/huya', _syncHuyaAccountRequest);
       serverRouter.post('/sync/account/douyin', _syncDouyinAccountRequest);
 
-      var server = await shelf_io.serve(
-        serverRouter,
-        InternetAddress.anyIPv4,
-        httpPort,
-      );
+      final boundServer =
+          await _bindHttp((request) => _dispatch(serverRouter.call, request));
+      if (!_active) {
+        await _traceSyncTask<dynamic>(
+          'late HTTP server close',
+          () => boundServer.close(force: true),
+        );
+        return;
+      }
+      server = boundServer;
 
       // Enable content compression
-      server.autoCompress = true;
+      boundServer.autoCompress = true;
 
       httpRunning.value = true;
 
       var ip = await getLocalIP();
+      if (!_active) return;
       ipAddress.value = ip;
 
-      Log.d('Serving at http://$ip:${server.port}');
+      Log.d('Serving at http://$ip:${boundServer.port}');
     } catch (e) {
+      if (!_active) rethrow;
       httpErrorMsg.value = e.toString();
       Log.logPrint(e);
     }
@@ -242,6 +383,7 @@ class SyncService extends GetxService {
   /// 发送自己的信息
   Future<shelf.Response> _infoRequest(shelf.Request request) async {
     var name = await getDeviceName();
+    if (!_active) return _stoppingResponse();
     return toJsonResponse({
       "id": deviceId,
       'type': Platform.operatingSystem,
@@ -280,7 +422,8 @@ class SyncService extends GetxService {
           int.parse(request.requestedUri.queryParameters['overlay'] ?? '0');
 
       var body = await request.readAsString();
-      Log.d('_syncFollowUserReuqest: $body');
+      if (!_active) return _stoppingResponse();
+      Log.d('Follow-user sync request received');
       var jsonBody = json.decode(body);
       if (overlay == 1) {
         await DBService.instance.followBox.clear();
@@ -305,13 +448,15 @@ class SyncService extends GetxService {
   }
 
   /// 同步标签列表
-  Future<shelf.Response> _syncFollowUserTagRequest(shelf.Request request) async {
+  Future<shelf.Response> _syncFollowUserTagRequest(
+      shelf.Request request) async {
     try {
       var overlay =
-      int.parse(request.requestedUri.queryParameters['overlay'] ?? '0');
+          int.parse(request.requestedUri.queryParameters['overlay'] ?? '0');
 
       var body = await request.readAsString();
-      Log.d('_syncFollowUserTagRequest: $body');
+      if (!_active) return _stoppingResponse();
+      Log.d('Tag sync request received');
       var jsonBody = json.decode(body);
       if (overlay == 1) {
         await DBService.instance.tagBox.clear();
@@ -341,7 +486,8 @@ class SyncService extends GetxService {
       var overlay =
           int.parse(request.requestedUri.queryParameters['overlay'] ?? '0');
       var body = await request.readAsString();
-      Log.d('_syncFollowUserReuqest: $body');
+      if (!_active) return _stoppingResponse();
+      Log.d('History sync request received');
       var jsonBody = json.decode(body);
       if (overlay == 1) {
         await DBService.instance.historyBox.clear();
@@ -378,13 +524,16 @@ class SyncService extends GetxService {
       var overlay =
           int.parse(request.requestedUri.queryParameters['overlay'] ?? '0');
       var body = await request.readAsString();
-      Log.d('_syncBlockedWordReuqest: $body');
+      if (!_active) return _stoppingResponse();
+      Log.d('Blocked-word sync request received');
       var jsonBody = json.decode(body);
       if (overlay == 1) {
-        AppSettingsController.instance.clearShieldList();
+        await AppSettingsController.instance.clearShieldList();
       }
       for (var keyword in jsonBody) {
-        AppSettingsController.instance.addShieldList(keyword.trim());
+        final word = keyword.trim();
+        AppSettingsController.instance.shieldList.add(word);
+        await LocalStorageService.instance.shieldBox.put(word, word);
       }
       SmartDialog.showToast('已同步弹幕屏蔽词');
       return toJsonResponse({
@@ -403,11 +552,12 @@ class SyncService extends GetxService {
   Future<shelf.Response> _syncBiliAccountReuqest(shelf.Request request) async {
     try {
       var body = await request.readAsString();
-      Log.d('_syncBiliAccountReuqest: $body');
+      if (!_active) return _stoppingResponse();
+      Log.d('Bilibili account sync request received');
       var jsonBody = json.decode(body);
       var cookie = jsonBody['cookie'];
       BiliBiliAccountService.instance.setCookie(cookie);
-      BiliBiliAccountService.instance.loadUserInfo();
+      await BiliBiliAccountService.instance.loadUserInfo();
       SmartDialog.showToast('已同步哔哩哔哩账号');
       return toJsonResponse({
         'status': true,
@@ -425,6 +575,7 @@ class SyncService extends GetxService {
   Future<shelf.Response> _syncDouyuAccountRequest(shelf.Request request) async {
     try {
       var body = await request.readAsString();
+      if (!_active) return _stoppingResponse();
       var jsonBody = json.decode(body);
       var cookie = (jsonBody['cookie'] ?? '').toString().trim();
       if (cookie.isEmpty) {
@@ -449,16 +600,18 @@ class SyncService extends GetxService {
   Future<shelf.Response> _syncHuyaAccountRequest(shelf.Request request) async {
     try {
       var body = await request.readAsString();
+      if (!_active) return _stoppingResponse();
       var jsonBody = json.decode(body);
       var cookie = (jsonBody['cookie'] ?? '').toString().trim();
       if (cookie.isEmpty) {
         return toJsonResponse({'status': false, 'message': '对方未登录虎牙'});
       }
       Log.d('_syncHuyaAccountRequest: cookieLen=${cookie.length}');
-      HuyaAccountService.instance.setCookie(cookie);
+      await HuyaAccountService.instance.setCookie(cookie);
+      await HuyaAccountService.instance.recoverSession();
       // Cookie 是补全过的那份的话，昵称可以直接查出来；查不到也不影响登录态
       if (HuyaAccountService.instance.logined.value) {
-        HuyaAccountService.instance.fetchNickname();
+        await HuyaAccountService.instance.fetchNickname();
       }
       SmartDialog.showToast('已同步虎牙账号');
       return toJsonResponse({
@@ -474,9 +627,11 @@ class SyncService extends GetxService {
   }
 
   /// 同步抖音账号（自定义 ttwid + 登录 Cookie 分开传）
-  Future<shelf.Response> _syncDouyinAccountRequest(shelf.Request request) async {
+  Future<shelf.Response> _syncDouyinAccountRequest(
+      shelf.Request request) async {
     try {
       var body = await request.readAsString();
+      if (!_active) return _stoppingResponse();
       var jsonBody = json.decode(body);
       var cookie = (jsonBody['cookie'] ?? '').toString().trim();
       var loginCookie = (jsonBody['loginCookie'] ?? '').toString().trim();
@@ -514,11 +669,50 @@ class SyncService extends GetxService {
     );
   }
 
+  /// Quiesce new requests before waiting for bound resources and active work.
+  Future<void> shutdown() {
+    if (_shutdownFuture != null) {
+      _syncShutdownLog('[SyncShutdown] shutdown reused cached Future');
+      return _shutdownFuture!;
+    }
+    _syncShutdownLog('[SyncShutdown] shutdown started');
+    _shuttingDown = true;
+    httpRunning.value = false;
+    return _shutdownFuture = _finishShutdown();
+  }
+
+  Future<void> _finishShutdown() async {
+    Log.d('SyncService close');
+    final socket = udp;
+    final listener = _udpSubscription;
+    final boundServer = server;
+    udp = null;
+    _udpSubscription = null;
+    server = null;
+    final pending = _pendingTasks.entries.toList(growable: false);
+    await Future.wait<void>([
+      _traceSyncTask<void>('UDP socket close', () {
+        socket?.close();
+      }),
+      _traceSyncTask<void>('UDP subscription cancel', () async {
+        await listener?.cancel();
+      }),
+      _traceSyncTask<void>('HTTP server close', () async {
+        await boundServer?.close(force: true);
+      }),
+      ...pending.map((entry) => _traceSyncTask<void>(
+            'pending task ${entry.value}',
+            () async {
+              await entry.key;
+            },
+            includeErrorMessage: false,
+          )),
+    ], eagerError: false);
+  }
+
   @override
   void onClose() {
-    Log.d('SyncService close');
-    udp?.close();
-    server?.close(force: true);
+    _background(shutdown());
     super.onClose();
   }
 }

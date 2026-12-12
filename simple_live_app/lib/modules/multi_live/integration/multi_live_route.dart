@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
+import 'package:simple_live_app/services/windows_desktop_service.dart';
 
 import '../multi_live_controller.dart';
 import '../multi_live_device_policy.dart';
@@ -47,7 +49,11 @@ class MultiLiveRoute extends StatefulWidget {
 class _MultiLiveRouteState extends State<MultiLiveRoute> {
   late final MultiLiveController _model;
   late final MultiLiveFullscreenControl _fullscreen;
+  late final WindowsDesktopService? _desktop;
   Future<void>? _shutdownFuture;
+  bool _routeDisposed = false;
+  bool _modelDisposed = false;
+  bool _fullscreenDisposed = false;
   bool _starting = true;
   bool _leaving = false;
   bool _exitingFullscreen = false;
@@ -92,6 +98,8 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
               MultiLiveChat(room: session.room!, send: send),
           notice: _notice,
         );
+    _desktop = WindowsDesktopService.maybe;
+    _desktop?.registerShutdownHook(this, _shutdown);
     WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_start()));
   }
 
@@ -247,6 +255,9 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
     setState(() => _leaving = true);
     try {
       await _shutdown();
+    } catch (error) {
+      Log.logPrint('关闭多开直播失败: $error');
+      if (mounted) _notice('关闭多开直播时发生错误');
     } finally {
       if (navigator.mounted && route != null && route.isActive) {
         if (route.isCurrent) {
@@ -258,33 +269,45 @@ class _MultiLiveRouteState extends State<MultiLiveRoute> {
     }
   }
 
-  Future<void> _shutdown() => _shutdownFuture ??= _closeResources();
-
-  Future<void> _closeRooms() async {
-    try {
-      await _model.close();
-    } catch (_) {
-      if (mounted) _notice('关闭多开直播时发生错误');
-    }
+  Future<void> _shutdown() {
+    _leaving = true;
+    return _shutdownFuture ??=
+        _closeResources().catchError((Object error, StackTrace stack) {
+      _shutdownFuture = null;
+      Error.throwWithStackTrace(error, stack);
+    });
   }
 
   Future<void> _closeResources() async {
-    // Revoke the sender immediately, while native window cleanup is pending.
-    final rooms = _closeRooms();
-    try {
-      await _fullscreen.close();
-    } catch (_) {
-      if (mounted) _notice('恢复窗口时发生错误，直播间已关闭');
-    } finally {
-      await rooms;
-      _fullscreen.dispose();
-    }
+    // 某一资源失败后仍等待其它资源；已关闭的资源只 dispose 一次。
+    await Future.wait<void>([_model.close(), _closeFullscreen()]);
+    if (_routeDisposed) _finishDisposal();
+  }
+
+  Future<void> _closeFullscreen() async {
+    if (_fullscreenDisposed) return;
+    await _fullscreen.close();
+    _fullscreen.dispose();
+    _fullscreenDisposed = true;
+  }
+
+  void _finishDisposal() {
+    if (_modelDisposed) return;
+    _desktop?.unregisterShutdownHook(this);
+    _model.dispose();
+    _modelDisposed = true;
   }
 
   @override
   void dispose() {
     _leaving = true;
-    unawaited(_shutdown().whenComplete(_model.dispose));
+    _routeDisposed = true;
+    unawaited(_shutdown().then((_) {
+      _finishDisposal();
+    }).catchError((Object error, StackTrace stack) {
+      // 保留失败 hook，桌面再次退出时可继续等待未关闭资源或未保存布局。
+      Log.logPrint('释放多开直播失败: $error');
+    }));
     super.dispose();
   }
 

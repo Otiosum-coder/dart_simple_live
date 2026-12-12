@@ -32,6 +32,7 @@ import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/services/live_notification_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/services/sync_service.dart';
+import 'package:simple_live_app/services/windows_desktop_service.dart';
 import 'package:simple_live_app/widgets/status/app_loadding_widget.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:window_manager/window_manager.dart';
@@ -41,28 +42,87 @@ import 'package:dynamic_color/dynamic_color.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await migrateData();
-  await initWindow();
-  MediaKit.ensureInitialized();
-  await Hive.initFlutter(
-    (!Platform.isAndroid && !Platform.isIOS)
+  final desktop = Platform.isWindows
+      ? Get.put(WindowsDesktopService(), permanent: true)
+      : null;
+  Future<void> initializeApplication() async {
+    await initWindow();
+    if (desktop?.quitting.value == true) return;
+    await desktop?.initialize();
+    if (desktop?.quitting.value == true) return;
+    await migrateData();
+    if (desktop?.quitting.value == true) return;
+    MediaKit.ensureInitialized();
+    final storagePath = (!Platform.isAndroid && !Platform.isIOS)
         ? (await getApplicationSupportDirectory()).path
-        : null,
-  );
-  //初始化服务
-  await initServices();
-  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  //设置状态栏为透明
-  SystemUiOverlayStyle systemUiOverlayStyle = const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.dark,
-    systemNavigationBarColor: Colors.transparent,
-  );
-  SystemChrome.setSystemUIOverlayStyle(systemUiOverlayStyle);
-  runApp(const MyApp());
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    LiveNotificationService.instance.markNavigationReady();
-  });
+        : null;
+    if (desktop?.quitting.value == true) return;
+    await Hive.initFlutter(storagePath);
+    if (desktop?.quitting.value == true) return;
+    await initServices();
+  }
+
+  try {
+    if (desktop == null) {
+      await initializeApplication();
+    } else if (!await desktop.runStartup(initializeApplication)) {
+      return;
+    }
+    if (desktop?.quitting.value == true) return;
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.dark,
+      systemNavigationBarColor: Colors.transparent,
+    ));
+    runApp(const MyApp());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (desktop?.quitting.value == true) return;
+      await desktop?.markReady();
+      if (desktop?.quitting.value != true) {
+        LiveNotificationService.instance.markNavigationReady();
+      }
+    });
+  } catch (_, stackTrace) {
+    // 异常可能含账号或通知载荷，日志只记录固定文案和调用栈。
+    Log.e('应用初始化失败', stackTrace);
+    if (!Platform.isWindows) rethrow;
+    if (desktop!.quitting.value) return;
+    runApp(_StartupFailureApp(onExit: desktop.requestQuit));
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (desktop.quitting.value) return;
+      await desktop.markReady(forceVisible: true, allowNavigation: false);
+      if (!desktop.quitting.value) await desktop.showMainWindow();
+    });
+  }
+}
+
+class _StartupFailureApp extends StatelessWidget {
+  const _StartupFailureApp({required this.onExit});
+  final Future<void> Function() onExit;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        locale: const Locale('zh', 'CN'),
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        supportedLocales: const [Locale('zh', 'CN')],
+        home: Scaffold(
+          appBar: AppBar(title: const Text('Simple Live')),
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('启动失败，请退出后重新打开应用。'),
+                  const SizedBox(height: 16),
+                  FilledButton(onPressed: onExit, child: const Text('退出应用')),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
 }
 
 /// 将Hive数据迁移到Application Support
@@ -116,23 +176,31 @@ Future initWindow() async {
     center: true,
     title: "Simple Live",
   );
-  windowManager.waitUntilReadyToShow(windowOptions, () async {
-    await windowManager.show();
-    await windowManager.focus();
+  await windowManager.waitUntilReadyToShow(windowOptions, () async {
+    // Windows由native ready在Flutter首帧后决定显示或自启隐藏。
+    if (!Platform.isWindows) {
+      await windowManager.show();
+      await windowManager.focus();
+    }
   });
 }
 
 Future initServices() async {
+  if (WindowsDesktopService.maybe?.quitting.value == true) return;
   Hive.registerAdapter(FollowUserAdapter());
   Hive.registerAdapter(HistoryAdapter());
   Hive.registerAdapter(FollowUserTagAdapter());
 
   //包信息
   Utils.packageInfo = await PackageInfo.fromPlatform();
+  if (WindowsDesktopService.maybe?.quitting.value == true) return;
   //本地存储
   Log.d("Init LocalStorage Service");
   await Get.put(LocalStorageService()).init();
+  if (WindowsDesktopService.maybe?.quitting.value == true) return;
+  WindowsDesktopService.maybe?.reloadPreferences();
   await Get.put(DBService()).init();
+  if (WindowsDesktopService.maybe?.quitting.value == true) return;
   //初始化设置控制器
   Get.put(AppSettingsController());
 
@@ -147,6 +215,7 @@ Future initServices() async {
   Get.put(SyncService());
 
   await Get.put(LiveNotificationService()).init();
+  if (WindowsDesktopService.maybe?.quitting.value == true) return;
   Get.put(FollowService());
 
   initCoreLog();

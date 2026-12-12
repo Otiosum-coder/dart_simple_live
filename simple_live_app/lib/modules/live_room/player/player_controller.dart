@@ -262,7 +262,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
   /// 释放一些系统状态
   Future resetSystem() async {
     if (embedded) return;
-    _pipSubscription?.cancel();
+    // PiP 订阅由 disposeStream 统一等待取消，避免重复或遗漏取消错误。
     //pip.dispose();
     await SystemChrome.setEnabledSystemUIMode(
       SystemUiMode.edgeToEdge,
@@ -701,6 +701,10 @@ class PlayerController extends BaseController
   bool _playerClosing = false;
   bool _playerInitialized = false;
   Future<void>? _playerCloseFuture;
+  final Set<String> _playerCleanupDone = {};
+  final Set<StreamSubscription<dynamic>> _cancelledPlayerStreams = {};
+  @protected
+  bool get closePlayerOnDelete => true;
   final Set<Future<void>> _nativeOperations = {};
   Future<void> runPlayerOperation(Future<void> Function() action) async {
     if (playerClosing || isClosed) return;
@@ -798,15 +802,20 @@ class PlayerController extends BaseController
   }
 
   Future<void> disposeStream() async {
-    await Future.wait([
-      if (_errorSubscription != null) _errorSubscription!.cancel(),
-      if (_completedSubscription != null) _completedSubscription!.cancel(),
-      if (_widthSubscription != null) _widthSubscription!.cancel(),
-      if (_heightSubscription != null) _heightSubscription!.cancel(),
-      if (_logSubscription != null) _logSubscription!.cancel(),
-      if (_pipSubscription != null) _pipSubscription!.cancel(),
-      if (_playingSubscription != null) _playingSubscription!.cancel(),
-    ]);
+    final subscriptions = <StreamSubscription<dynamic>>[
+      if (_errorSubscription != null) _errorSubscription!,
+      if (_completedSubscription != null) _completedSubscription!,
+      if (_widthSubscription != null) _widthSubscription!,
+      if (_heightSubscription != null) _heightSubscription!,
+      if (_logSubscription != null) _logSubscription!,
+      if (_pipSubscription != null) _pipSubscription!,
+      if (_playingSubscription != null) _playingSubscription!,
+    ];
+    await Future.wait<void>(subscriptions.map((subscription) async {
+      if (_cancelledPlayerStreams.contains(subscription)) return;
+      await subscription.cancel();
+      _cancelledPlayerStreams.add(subscription);
+    }));
   }
 
   void mediaEnd() {
@@ -919,28 +928,63 @@ class PlayerController extends BaseController
   Future<void> closePlayer() {
     if (_playerCloseFuture != null) return _playerCloseFuture!;
     _playerClosing = true;
-    return _playerCloseFuture = _closePlayer();
+    return _playerCloseFuture = _closePlayer().catchError(
+        (Object error, StackTrace stack) {
+      _playerCloseFuture = null;
+      Error.throwWithStackTrace(error, stack);
+    });
   }
   Future<void> _closePlayer() async {
     Log.w("播放器关闭");
-    if (_playerInitialized && !embedded && !Platform.isAndroid && !Platform.isIOS) windowManager.removeListener(this);
-    if (!embedded && smallWindowState.value) exitSmallWindow();
-    hideControlsTimer?.cancel();
-    hidevolumeTimer?.cancel();
-    hideSeekTipTimer?.cancel();
-    try {
-      await disposeStream();
-      disposeDanmakuController();
-      await PlayerWakelockCoordinator.instance.setActive(this, false);
-      if (_playerInitialized) await resetSystem();
-    } finally {
-      await Future.wait(_nativeOperations.map((f) => f.then((_) {}, onError: (Object _, StackTrace __) {})));
-      if (_playerCreated) await player.dispose();
+    Object? failure;
+    StackTrace? failureStack;
+    Future<void> attempt(String step, FutureOr<void> Function() cleanup) async {
+      if (_playerCleanupDone.contains(step)) return;
+      try {
+        await cleanup();
+        _playerCleanupDone.add(step);
+      } catch (error, stack) {
+        failure ??= error;
+        failureStack ??= stack;
+      }
     }
+
+    await attempt('windowListener', () {
+      if (_playerInitialized && !embedded && !Platform.isAndroid && !Platform.isIOS) {
+        windowManager.removeListener(this);
+      }
+    });
+    await attempt('smallWindow', () {
+      if (!embedded && smallWindowState.value) exitSmallWindow();
+    });
+    await attempt('timers', () {
+      hideControlsTimer?.cancel();
+      hidevolumeTimer?.cancel();
+      hideSeekTipTimer?.cancel();
+    });
+    await Future.wait<void>([
+      attempt('streams', disposeStream),
+      attempt('danmaku', disposeDanmakuController),
+      attempt('wakelock', () => PlayerWakelockCoordinator.instance.setActive(this, false)),
+      attempt('system', () async {
+        if (_playerInitialized) await resetSystem();
+      }),
+    ]);
+    // 原生操作的错误归原调用者；这里只等待它们停止占用播放器。
+    await Future.wait(_nativeOperations.toList().map(
+        (f) => f.then((_) {}, onError: (Object _, StackTrace __) {})));
+    await attempt('player', () async {
+      if (_playerCreated) await player.dispose();
+    });
+    if (failure != null) Error.throwWithStackTrace(failure!, failureStack!);
   }
   @override
   void onClose() {
-    unawaited(closePlayer());
+    if (closePlayerOnDelete) {
+      unawaited(closePlayer().catchError((Object error, StackTrace stack) {
+        Log.logPrint('释放播放器失败: $error');
+      }));
+    }
     super.onClose();
   }
 }

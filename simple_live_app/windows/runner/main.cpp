@@ -2,42 +2,50 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <algorithm>
+
 #include "flutter_window.h"
+#include "single_instance.h"
 #include "utils.h"
+#include "window_message_loop.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // Attach to console when present (e.g., 'flutter run') or create a
-  // new console when running with a debugger.
+  std::vector<std::string> command_line_arguments = GetCommandLineArguments();
+  const bool autostart = std::find(command_line_arguments.begin(),
+      command_line_arguments.end(), "--autostart") != command_line_arguments.end();
+  // Claim the per-user identity before Flutter/plugins/Hive open any app data.
+  SingleInstance single_instance;
+  const auto instance_result = single_instance.Start(autostart);
+  if (instance_result == SingleInstance::Result::kForwarded) return EXIT_SUCCESS;
+  if (instance_result != SingleInstance::Result::kPrimary) return EXIT_FAILURE;
+
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }
-
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-
-  flutter::DartProject project(L"data");
-
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
-
-  project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
-
-  FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
-  if (!window.Create(L"simple_live_app", origin, size)) {
+  if (FAILED(::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+    MessageBoxW(nullptr, L"Windows 组件初始化失败，请重新启动 Simple Live。",
+                L"Simple Live 启动失败", MB_OK | MB_ICONERROR);
     return EXIT_FAILURE;
   }
-  window.SetQuitOnClose(true);
 
-  ::MSG msg;
-  while (::GetMessage(&msg, nullptr, 0, 0)) {
-    ::TranslateMessage(&msg);
-    ::DispatchMessage(&msg);
+  int exit_code = EXIT_SUCCESS;
+  {
+    flutter::DartProject project(L"data");
+    project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
+    FlutterWindow window(project, &single_instance, autostart);
+    Win32Window::Point origin(10, 10);
+    Win32Window::Size size(1280, 720);
+    if (!window.Create(L"simple_live_app", origin, size)) {
+      MessageBoxW(nullptr, L"窗口初始化失败，请重新启动 Simple Live。",
+                  L"Simple Live 启动失败", MB_OK | MB_ICONERROR);
+      exit_code = EXIT_FAILURE;
+    } else {
+      window.SetQuitOnClose(true);
+      exit_code = RunWindowMessageLoop(window);
+    }
   }
-
+  // Release Flutter/plugin COM users before the apartment is uninitialized.
   ::CoUninitialize();
-  return EXIT_SUCCESS;
+  return exit_code;
 }

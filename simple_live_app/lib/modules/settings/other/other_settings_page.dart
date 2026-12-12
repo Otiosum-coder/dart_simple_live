@@ -7,6 +7,8 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/settings/other/other_settings_controller.dart';
+import 'package:simple_live_app/modules/settings/other/windows_desktop_settings_card.dart';
+import 'package:simple_live_app/services/windows_desktop_service.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_menu.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
@@ -54,6 +56,13 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
               ),
             ),
           ),
+          if (Platform.isWindows && WindowsDesktopService.maybe != null) ...[
+            Padding(
+              padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
+              child: Text('Windows桌面', style: Get.textTheme.titleSmall),
+            ),
+            WindowsDesktopSettingsCard(service: WindowsDesktopService.maybe!),
+          ],
           Padding(
             padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
             child: Text(
@@ -219,3 +228,5 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
     );
   }
 }
+
+/// 设置页只呈现状态，托盘监听由常驻service持有。

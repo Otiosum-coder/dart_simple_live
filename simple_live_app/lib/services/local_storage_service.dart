@@ -1,6 +1,7 @@
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/services/config_replacement_service.dart';
 
 class LocalStorageService extends GetxService {
   static LocalStorageService get instance => Get.find<LocalStorageService>();
@@ -209,14 +210,35 @@ class LocalStorageService extends GetxService {
 
   late Box settingsBox;
   late Box<String> shieldBox;
+  late ConfigReplacementService configReplacement;
 
   Future init() async {
-    settingsBox = await Hive.openBox(
-      "LocalStorage",
-    );
-    shieldBox = await Hive.openBox(
-      "DanmuShield",
-    );
+    // 先恢复，再公开配置盒；恢复失败不能让后续账号读取默认空配置。
+    final settings = await Hive.openBox<dynamic>('LocalStorage');
+    Box<String>? shield;
+    Box<dynamic>? recovery;
+    try {
+      shield = await Hive.openBox<String>('DanmuShield');
+      recovery = await Hive.openBox<dynamic>(
+          ConfigReplacementService.recoveryBoxName);
+      final replacement = ConfigReplacementService(
+        settingsBox: settings,
+        shieldBox: shield,
+        recoveryBox: recovery,
+      );
+      await replacement.recoverIfNeeded();
+      settingsBox = replacement.guardedSettingsBox;
+      shieldBox = replacement.guardedShieldBox;
+      configReplacement = replacement;
+    } catch (_) {
+      // 只释放本次打开的资源，保留磁盘上的恢复材料供下次重试。
+      await Future.wait([
+        settings.close(),
+        if (shield != null) shield.close(),
+        if (recovery != null) recovery.close(),
+      ].map((operation) => operation.catchError((Object _) {})));
+      rethrow;
+    }
   }
 
   T getValue<T>(dynamic key, T defaultValue) {

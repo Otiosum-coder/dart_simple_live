@@ -33,6 +33,7 @@ import 'player/delay/room_playback_delay.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/services/windows_desktop_service.dart';
 import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/follow_management_sheet.dart';
@@ -212,6 +213,7 @@ class LiveRoomController extends PlayerController
   @override
   void onInit() {
     if (_roomClosing || isClosed) return;
+    WindowsDesktopService.maybe?.registerShutdownHook(this, closeRoom);
     _autoScrollWorker = ever<bool>(disableAutoScroll, (paused) {
       if (!paused) {
         _chatBuffer.resume();
@@ -320,7 +322,7 @@ class LiveRoomController extends PlayerController
       if (countdown.value <= 0) {
         timer = Timer(const Duration(seconds: 10), () async {
           await WakelockPlus.disable();
-          exit(0);
+          await _exitApplication();
         });
         autoExitTimer?.cancel();
         var delay = await Utils.showAlertDialog("定时关闭已到时,是否延迟关闭?",
@@ -333,11 +335,20 @@ class LiveRoomController extends PlayerController
         } else {
           delayAutoExit.value = false;
           await WakelockPlus.disable();
-          exit(0);
+          await _exitApplication();
         }
       }
     });
   }
+  Future<void> _exitApplication() async {
+    final desktop = WindowsDesktopService.maybe;
+    if (desktop != null) {
+      await desktop.requestQuit();
+    } else {
+      exit(0);
+    }
+  }
+
   // 弹窗逻辑
 
   void refreshRoom() {
@@ -2368,49 +2379,97 @@ ${error?.stackTrace}''');
 
   bool _roomClosing = false;
   Future<void>? _roomCloseFuture;
+  final Set<String> _roomCleanupDone = {};
+
+  @override
+  bool get closePlayerOnDelete => false;
+
   Future<void> closeRoom() {
     if (_roomCloseFuture != null) return _roomCloseFuture!;
     final completion = Completer<void>();
     _roomCloseFuture = completion.future;
-    _roomClosing = true;
-    _roomLoadGeneration++;
-    _bgSubscriptionGeneration++;
-    _bgMetadataGeneration++;
-    _senderLeaseGeneration++;
-    _senderActive = false;
-    _reconnectToken++;
-    _autoScrollWorker?.dispose();
-    _chatBuffer.clear();
-    _pendingSends.clear();
-    WidgetsBinding.instance.removeObserver(this);
-    scrollController.removeListener(scrollListener);
-    scrollController.dispose();
-    autoExitTimer?.cancel();
-    _liveDurationTimer?.cancel();
-    _stopStallWatchdog();
-    _stopLiveWaitPoll();
-    superChats.clear();
-    clearOverlaySuperChats();
-    if (!embedded) BackgroundPlayback.stop();
-    final stopped = liveDanmaku.stop();
-    if (!isClosed) onDelete();
-    () async {
-      try {
-        await _bgPlayingSubscription?.cancel();
-        await _bgCommandsSubscription?.cancel();
-        await stopped;
-      } finally {
-        await closePlayer();
-        danmakuController = null;
-      }
-    }()
-        .then(completion.complete, onError: completion.completeError);
+    if (!_roomClosing) {
+      _roomClosing = true;
+      _roomLoadGeneration++;
+      _bgSubscriptionGeneration++;
+      _bgMetadataGeneration++;
+      _senderLeaseGeneration++;
+      _senderActive = false;
+      _reconnectToken++;
+    }
+    _closeRoom().then(completion.complete,
+        onError: (Object error, StackTrace stack) {
+      _roomCloseFuture = null;
+      completion.completeError(error, stack);
+    });
     return completion.future;
+  }
+
+  Future<void> _closeRoom() async {
+    Object? failure;
+    StackTrace? failureStack;
+    Future<void> attempt(String step, FutureOr<void> Function() cleanup) async {
+      if (_roomCleanupDone.contains(step)) return;
+      try {
+        await cleanup();
+        _roomCleanupDone.add(step);
+      } catch (error, stack) {
+        failure ??= error;
+        failureStack ??= stack;
+      }
+    }
+
+    await attempt('lifecycle', () {
+      if (!isClosed) onDelete();
+    });
+    await attempt('playbackDelay', closePlaybackDelay);
+    await attempt('autoScrollWorker', () => _autoScrollWorker?.dispose());
+    await attempt('buffers', () {
+      _chatBuffer.clear();
+      _pendingSends.clear();
+    });
+    await attempt('observer', () => WidgetsBinding.instance.removeObserver(this));
+    await attempt('scroll', () {
+      scrollController.removeListener(scrollListener);
+      scrollController.dispose();
+    });
+    await attempt('timers', () {
+      autoExitTimer?.cancel();
+      _liveDurationTimer?.cancel();
+      _stopStallWatchdog();
+      _stopLiveWaitPoll();
+    });
+    await attempt('superChats', () {
+      superChats.clear();
+      clearOverlaySuperChats();
+    });
+    await attempt('backgroundPlayback', () {
+      if (!embedded) BackgroundPlayback.stop();
+    });
+    await Future.wait<void>([
+      attempt('backgroundPlaying', () async {
+        await _bgPlayingSubscription?.cancel();
+      }),
+      attempt('backgroundCommands', () async {
+        await _bgCommandsSubscription?.cancel();
+      }),
+      attempt('sender', () => setSenderActive(false)),
+      attempt('danmaku', liveDanmaku.stop),
+      attempt('migrations', () async {
+        await Future.wait(_followMigrations.toList());
+      }),
+      attempt('player', closePlayer),
+    ]);
+    if (_roomCleanupDone.contains('player')) danmakuController = null;
+    if (failure != null) Error.throwWithStackTrace(failure!, failureStack!);
+    WindowsDesktopService.maybe?.unregisterShutdownHook(this);
   }
 
   @override
   void onClose() {
-    unawaited(closeRoom());
+    unawaited(closeRoom().catchError((Object error, StackTrace stack) {
+      Log.logPrint('关闭直播间失败: $error');
+    }));
     super.onClose();
   }
 }

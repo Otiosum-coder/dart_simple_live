@@ -103,6 +103,7 @@ class MultiLiveWindowFullscreenController extends ChangeNotifier
   @override
   bool get isFullscreen => _isFullscreen;
 
+  @override
   Future<void> initialize() => _initialization ??= _enqueue(_initialize);
 
   Future<void> _initialize() async {
@@ -206,21 +207,47 @@ class MultiLiveWindowFullscreenController extends ChangeNotifier
     }).catchError((Object error) {}));
   }
 
+  bool _windowRestored = false;
+  bool _backendClosed = false;
+  bool _listenerRemoved = false;
+
   @override
   Future<void> close() {
     if (_closeFuture != null) return _closeFuture!;
     _closing = true;
-    _backend?.removeListener(_windowChanged);
     return _closeFuture = _enqueue(() async {
+      Object? failure;
+      StackTrace? failureStack;
       try {
-        if (_touchedWindow && _original != null) {
-          await _restoreWindow(_original!);
+        if (!_listenerRemoved) {
+          _backend?.removeListener(_windowChanged);
+          _listenerRemoved = true;
         }
-      } finally {
-        _closed = true;
-        await _backend?.close();
+        if (!_windowRestored) {
+          if (_touchedWindow && _original != null) {
+            await _restoreWindow(_original!);
+          }
+          _windowRestored = true;
+        }
+      } catch (error, stack) {
+        failure = error;
+        failureStack = stack;
       }
-    }, duringClose: true);
+      try {
+        if (!_backendClosed) {
+          await _backend?.close();
+          _backendClosed = true;
+        }
+      } catch (error, stack) {
+        failure ??= error;
+        failureStack ??= stack;
+      }
+      if (failure != null) Error.throwWithStackTrace(failure!, failureStack!);
+      _closed = true;
+    }, duringClose: true).catchError((Object error, StackTrace stack) {
+      _closeFuture = null;
+      Error.throwWithStackTrace(error, stack);
+    });
   }
 
   @override

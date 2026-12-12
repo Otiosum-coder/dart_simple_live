@@ -110,3 +110,25 @@ begin
   { Recheck in case another installation finished while this wizard was open. }
   Result := GetDowngradeMessage;
 end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  RunKey: String;
+  RegisteredCommand: String;
+  ExpectedCommand: String;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+  { Only this uninstall identity's HKCU is inspected. Never enumerate other users. }
+  RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  ExpectedCommand := '"' + ExpandConstant('{app}\simple_live_app.exe') + '" --autostart';
+  if RegQueryStringValue(HKCU64, RunKey, 'SimpleLive', RegisteredCommand) and
+     (CompareText(RegisteredCommand, ExpectedCommand) = 0) then
+  begin
+    { Do not remove another install/portable path or Windows StartupApproved state. }
+    if RegDeleteValue(HKCU64, RunKey, 'SimpleLive') then
+      Log('Removed the matching current-user SimpleLive startup registration.')
+    else
+      Log('Could not remove the matching current-user SimpleLive startup registration.');
+  end;
+end;

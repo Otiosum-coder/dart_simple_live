@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/sites.dart';
+import 'package:simple_live_app/services/account_shutdown_barrier.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_core/simple_live_core.dart';
@@ -14,6 +15,33 @@ import 'package:simple_live_core/src/common/http_client.dart' as core_http;
 /// 登录态通过 Cookie 透传给斗鱼接口，因此这里只负责保存/解析 Cookie。
 /// 昵称等信息直接来自 Cookie 本身（acf_nickname/acf_uid/acf_avatar），无需额外请求。
 class DouyuAccountService extends GetxService {
+  DouyuAccountService({
+    Future<core_http.RawHttpResult> Function(String url,
+            {Map<String, dynamic>? header})?
+        tokenLoader,
+    Future<String> Function(
+            {required String dyDid,
+            required String ltp0,
+            required String currentCookie})?
+        playCookieLoader,
+  })  : _tokenLoader = tokenLoader ?? _fetchToken,
+        _playCookieLoader = playCookieLoader ?? DouyuPassport.refreshPlayCookie;
+
+  final Future<core_http.RawHttpResult> Function(String url,
+      {Map<String, dynamic>? header}) _tokenLoader;
+  final Future<String> Function(
+      {required String dyDid,
+      required String ltp0,
+      required String currentCookie}) _playCookieLoader;
+  final _shutdown = AccountShutdownBarrier();
+
+  /// Freeze new requests without discarding accepted renewal results.
+  Future<void> prepareForShutdown() => _shutdown.freezeAndWait();
+
+  static Future<core_http.RawHttpResult> _fetchToken(String url,
+          {Map<String, dynamic>? header}) =>
+      core_http.HttpClient.instance.getRaw(url, header: header);
+
   static DouyuAccountService get instance => Get.find<DouyuAccountService>();
 
   var cookie = "";
@@ -24,6 +52,7 @@ class DouyuAccountService extends GetxService {
 
   @override
   void onInit() {
+    if (!_shutdown.isAccepting) return;
     cookie = LocalStorageService.instance
         .getValue(LocalStorageService.kDouyuCookie, "");
     parseCookie();
@@ -127,7 +156,12 @@ class DouyuAccountService extends GetxService {
   ///    响应 Set-Cookie 带上新的 acf_dmjwt_token / acf_ltkid / acf_stk / acf_auth…
   ///
   /// 成功返回 true 并把新 cookie 写回本地；失败返回 false（调用方负责退出登录）
-  Future<bool> refreshToken() async {
+  Future<bool> refreshToken() {
+    if (!_shutdown.isAccepting) return Future<bool>.value(false);
+    return _shutdown.track<bool>(_refreshToken);
+  }
+
+  Future<bool> _refreshToken() async {
     if (!logined.value) {
       return false;
     }
@@ -140,7 +174,7 @@ class DouyuAccountService extends GetxService {
         "&t=${DateTime.now().millisecondsSinceEpoch}"
         "&callback=__jp0";
     try {
-      var result = await core_http.HttpClient.instance.getRaw(
+      var result = await _tokenLoader(
         url,
         header: {
           "Cookie": cookie,
@@ -166,7 +200,8 @@ class DouyuAccountService extends GetxService {
         Log.i("斗鱼 dmjwt 刷新：响应里没有新 token（status=${result.statusCode}）");
         return false;
       }
-      setCookie(newMap.entries.map((e) => "${e.key}=${e.value}").join("; "));
+      await _setCookie(
+          newMap.entries.map((e) => "${e.key}=${e.value}").join("; "));
       Log.i("斗鱼 dmjwt 刷新成功，新过期时间=$jwtExpireAt");
       return true;
     } catch (e) {
@@ -179,7 +214,12 @@ class DouyuAccountService extends GetxService {
   ///
   /// 与 [refreshToken]（发弹幕用的 acf_dmjwt_token）是两条独立链路。
   /// 成功写回并返回新 Cookie；失败返回 null（不登出，播放侧会重试 / 切线路）。
-  Future<String?> refreshPlayCookie() async {
+  Future<String?> refreshPlayCookie() {
+    if (!_shutdown.isAccepting) return Future<String?>.value();
+    return _shutdown.track<String?>(_refreshPlayCookie);
+  }
+
+  Future<String?> _refreshPlayCookie() async {
     var map = parseCookieMap(cookie);
     var ltp0 = map["LTP0"] ?? "";
     var did = map["dy_did"] ?? map["acf_did"] ?? "";
@@ -188,12 +228,12 @@ class DouyuAccountService extends GetxService {
       return null;
     }
     try {
-      var fresh = await DouyuPassport.refreshPlayCookie(
+      var fresh = await _playCookieLoader(
         dyDid: did,
         ltp0: ltp0,
         currentCookie: cookie,
       );
-      setCookie(fresh);
+      await _setCookie(fresh);
       Log.i("斗鱼播放续期成功");
       return fresh;
     } catch (e) {
@@ -214,7 +254,8 @@ class DouyuAccountService extends GetxService {
       return;
     }
     Log.i("斗鱼启动续期：播放 token 临近过期，后台续期");
-    Future.microtask(() => refreshPlayCookie());
+    _shutdown.track<String?>(
+        () => Future<String?>.microtask(_refreshPlayCookie));
   }
 
   void setSite() {
@@ -226,12 +267,20 @@ class DouyuAccountService extends GetxService {
   }
 
   void setCookie(String value) {
-    cookie = value.trim();
-    LocalStorageService.instance
-        .setValue(LocalStorageService.kDouyuCookie, cookie);
-    parseCookie();
-    setSite();
+    if (!_shutdown.isAccepting) return;
+    _setCookie(value);
   }
+
+  Future<void> _setCookie(String value) => _shutdown.track<void>(() {
+        cookie = value.trim();
+        final snapshot = cookie;
+        final saved = _shutdown.persist(LocalStorageService.kDouyuCookie,
+            () => LocalStorageService.instance
+                .setValue(LocalStorageService.kDouyuCookie, snapshot));
+        parseCookie();
+        setSite();
+        return saved;
+      });
 
   void logout() {
     setCookie("");

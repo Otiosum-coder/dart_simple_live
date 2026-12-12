@@ -190,6 +190,9 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   void _resetReceiverPackets() {
     _receiverGeneration++;
     _receiverPackets.clear();
+    final login = _loginCompleter;
+    _loginCompleter = null;
+    if (login != null && !login.isCompleted) login.complete();
   }
 
   bool _senderActive = true;
@@ -200,20 +203,19 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       !_stopped && _senderActive && generation == _senderGeneration;
   @override
   Future<void> setSenderActive(bool active) async {
-    if (_senderActive == active) return;
-    _senderActive = active;
-    _invalidateSender();
-    if (active && !_stopped) unawaited(_preheatSender());
+    if (_senderActive != active) {
+      _senderActive = active;
+      _invalidateSender();
+      if (active && !_stopped) unawaited(_preheatSender());
+    }
+    if (!active) await _closingSenders.wait();
   }
 
   void _invalidateSender() {
     _senderGeneration++;
     _senderScRoom = null;
     _senderPackets.clear();
-    final socket = _senderSocket;
-    _senderSocket = null;
-    _senderReady = false;
-    socket?.close();
+    _detachSender();
     final login = _senderLoginCompleter;
     _senderLoginCompleter = null;
     if (login != null && !login.isCompleted) login.complete();
@@ -241,6 +243,22 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   String serverUrl = "wss://danmuproxy.douyu.com:8506";
 
   WebScoketUtils? webScoketUtils;
+  final _closingReceivers = WebSocketCloseGroup();
+  final _closingSenders = WebSocketCloseGroup();
+
+  void _detachReceiver() {
+    final socket = webScoketUtils;
+    webScoketUtils = null;
+    _closingReceivers.close(socket);
+  }
+
+  void _detachSender() {
+    final socket = _senderSocket;
+    _senderSocket = null;
+    _senderReady = false;
+    _closingSenders.close(socket);
+  }
+
   // 注意：页面可能在 start() 之前就读 canSendDanmaku，所以不能是 late
   DouyuDanmakuArgs danmakuArgs = DouyuDanmakuArgs(roomId: "");
   Completer<void>? _loginCompleter;
@@ -272,7 +290,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     if (_senderActive) unawaited(_preheatSender());
     // 重连/刷新时会再次调用 start()：必须先关闭旧连接，
     // 否则旧 socket 仍在接收消息 → 聊天列表和滚动弹幕都会重复出现
-    webScoketUtils?.close();
+    _detachReceiver();
     webScoketUtils = WebScoketUtils(
       url: serverUrl,
       heartBeatTime: heartbeatTime,
@@ -323,6 +341,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   /// 斗鱼靠 uid + devid 识别身份（实测：带上 uid 后 loginres 会返回该 userid，
   /// 不需要额外 token），这样才有权限发言。
   Future<void> joinRoom(DouyuDanmakuArgs args) async {
+    final generation = _receiverGeneration;
     // 必须先建好 completer 再发 loginreq。
     // 之前漏了这行：下面的 await 直接对 null 做 ! → NPE，
     // joinRoom 在 joingroup 之前就中断，表现为「服务器连上了但一条弹幕都收不到」
@@ -349,6 +368,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     } on TimeoutException {
       CoreLog.error("斗鱼弹幕：未收到 loginres，仍继续分组");
     }
+    if (_stopped || generation != _receiverGeneration) return;
     if (identical(_loginCompleter, login)) {
       _loginCompleter = null;
     }
@@ -494,13 +514,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       }
       CoreLog.i("斗鱼发送：第 ${attempt + 1} 次登录失败 → $lastError");
       // 换一条新连接再试（旧连接可能停在游客会话上）
-      try {
-        _senderSocket?.close();
-      } catch (e) {
-        CoreLog.error(e);
-      }
-      _senderSocket = null;
-      _senderReady = false;
+      _detachSender();
       // 给服务端一点时间释放旧会话，再抢下一次
       await Future.delayed(const Duration(milliseconds: 250));
     }
@@ -513,12 +527,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     // 旧连接若未就绪（被顶号后会残留一条半死连接），直接丢弃重建，
     // 否则会在上面白等到超时
     if (_senderSocket != null && !_senderReady) {
-      try {
-        _senderSocket?.close();
-      } catch (e) {
-        CoreLog.error(e);
-      }
-      _senderSocket = null;
+      _detachSender();
     }
     if (_senderSocket == null) {
       _senderScRoom = null;
@@ -542,7 +551,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
           if (owns()) {
             _loginSender();
           } else {
-            socket.close();
+            _closingSenders.close(socket);
           }
         },
         onHeartBeat: () {
@@ -553,7 +562,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
             _senderScRoom = null;
             _senderReady = false;
           } else {
-            socket.close();
+            _closingSenders.close(socket);
           }
         },
         onClose: (e) {
@@ -760,12 +769,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
         _senderScRoom = null;
         // 被顶号（59/51）后这条连接已经废了，主动释放，下次发送直接重建
         if (code == "59" || code == "51") {
-          try {
-            _senderSocket?.close();
-          } catch (e) {
-            CoreLog.error(e);
-          }
-          _senderSocket = null;
+          _detachSender();
         }
         var login = _senderLoginCompleter;
         if (login != null && !login.isCompleted) {
@@ -883,7 +887,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     _resetReceiverPackets();
     onMessage = null;
     onClose = null;
-    webScoketUtils?.close();
+    _detachReceiver();
     _invalidateSender();
   }
 

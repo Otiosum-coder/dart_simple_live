@@ -47,6 +47,13 @@ class DouyinDanmaku implements LiveDanmaku {
   /// 直接用 late 字段会抛 LateInitializationError（表现为整页灰屏）
   DouyinDanmakuArgs? _startedArgs;
   WebScoketUtils? webScoketUtils;
+  final _closingSockets = WebSocketCloseGroup();
+
+  void _detachReceiver() {
+    final socket = webScoketUtils;
+    webScoketUtils = null;
+    _closingSockets.close(socket);
+  }
 
   @override
   Future start(dynamic args) async {
@@ -111,7 +118,7 @@ class DouyinDanmaku implements LiveDanmaku {
     var backupUrl = url.replaceAll("webcast3-ws-web-lq", "webcast5-ws-web-lf");
     // 重连/刷新时会再次调用 start()：必须先关闭旧连接，
     // 否则旧 socket 仍在接收消息 → 聊天列表和滚动弹幕都会重复出现
-    webScoketUtils?.close();
+    _detachReceiver();
     webScoketUtils = WebScoketUtils(
       url: url,
       backupUrl: backupUrl,
@@ -343,6 +350,7 @@ class DouyinDanmaku implements LiveDanmaku {
   Future stop() async {
     onMessage = null;
     onClose = null;
-    webScoketUtils?.close();
+    _detachReceiver();
+    await _closingSockets.wait();
   }
 }

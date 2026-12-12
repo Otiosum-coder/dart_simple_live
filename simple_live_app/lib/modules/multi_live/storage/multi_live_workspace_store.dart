@@ -202,7 +202,10 @@ class MultiLiveWorkspaceWriter {
   void schedule(MultiLiveWorkspaceSnapshot snapshot) {
     _pending = snapshot.encode();
     _timer?.cancel();
-    _timer = Timer(delay, () => unawaited(flush()));
+    _timer = Timer(delay, () {
+      // 定时保存由界面提示错误；退出时的显式 flush 仍须把失败交给调用者。
+      unawaited(flush().catchError((Object _) {}));
+    });
   }
 
   Future<void> flush() async {
@@ -235,7 +238,7 @@ class MultiLiveWorkspaceWriter {
       } catch (_) {
         _pending ??= value;
         onWriteError();
-        return;
+        rethrow;
       }
     }
   }

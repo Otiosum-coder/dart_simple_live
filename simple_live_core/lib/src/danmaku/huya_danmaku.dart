@@ -286,6 +286,19 @@ class HuyaDanmaku implements LiveDanmaku {
   String serverUrl = "wss://cdnws.api.huya.com";
 
   WebScoketUtils? webScoketUtils;
+  final _closingSockets = WebSocketCloseGroup();
+
+  void _detachReceiver() {
+    final socket = webScoketUtils;
+    webScoketUtils = null;
+    _closingSockets.close(socket);
+  }
+
+  void _detachSender() {
+    final socket = _sendSocket;
+    _sendSocket = null;
+    _closingSockets.close(socket);
+  }
 
   final heartbeatData = base64.decode("ABQdAAwsNgBM");
 
@@ -325,8 +338,8 @@ class HuyaDanmaku implements LiveDanmaku {
     guid = _cookieValue("guid");
     // 重连/刷新时会再次调用 start()：必须先关闭旧连接，
     // 否则旧 socket 仍在接收消息 → 聊天列表和滚动弹幕都会重复出现
-    webScoketUtils?.close();
-    _sendSocket?.close();
+    _detachReceiver();
+    _detachSender();
     // ① 接收连接：cdnws（项目原有流程，稳定，能收到弹幕推送）
     webScoketUtils = WebScoketUtils(
       url: serverUrl,
@@ -354,8 +367,7 @@ class HuyaDanmaku implements LiveDanmaku {
   }
 
   void _connectSendSocket() {
-    _sendSocket?.close();
-    _sendSocket = null;
+    _detachSender();
     // 发送凭据轮换只重建发送连接，保留接收连接和房间状态。
     if (selfUid > 0 && guid.isNotEmpty) {
       var wsUrl = buildWsUrl();
@@ -728,8 +740,9 @@ class HuyaDanmaku implements LiveDanmaku {
     _superChats.clear();
     onMessage = null;
     onClose = null;
-    webScoketUtils?.close();
-    _sendSocket?.close();
+    _detachReceiver();
+    _detachSender();
+    await _closingSockets.wait();
   }
 
   void _dispatchPush(int uri, List<int> payload, String groupId) {

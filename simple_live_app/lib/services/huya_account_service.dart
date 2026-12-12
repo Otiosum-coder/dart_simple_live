@@ -11,6 +11,7 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/requests/http_client.dart';
 import 'package:simple_live_app/services/huya_cookie_harvester.dart';
 import 'package:simple_live_app/services/huya_main_session.dart';
+import 'package:simple_live_app/services/account_shutdown_barrier.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
@@ -66,6 +67,10 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
   int? _harvestGeneration;
   int? _harvestRevision;
   Future<void> _saving = Future.value();
+  final _shutdown = AccountShutdownBarrier();
+
+  /// Freeze new entry points; accepted validation/harvest/save chains still finish.
+  Future<void> prepareForShutdown() => _shutdown.freezeAndWait();
 
   /// 调用方可在异步恢复前记录，防止恢复期间切换账号后误标记新会话。
   int get sessionGeneration => _generation;
@@ -86,6 +91,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
 
   @override
   void onInit() {
+    if (!_shutdown.isAccepting) return;
     final stored = _read(LocalStorageService.kHuyaCookie, '') as String? ?? '';
     nickname = _read(LocalStorageService.kHuyaNickname, '') as String? ?? '';
     cookie = stored.trim();
@@ -163,11 +169,14 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
     final header = cookie;
     final metadata = _cookieMetadata;
     final nick = nickname;
-    _saving = _saving.then((_) async {
+    final previous = _saving;
+    final saving = _shutdown.persist(_metadataKey, () async {
+      await previous;
       await _write(LocalStorageService.kHuyaCookie, header);
       await _write(_metadataKey, metadata);
       await _write(LocalStorageService.kHuyaNickname, nick);
-    }).catchError((Object _) {
+    });
+    _saving = saving.catchError((Object _) {
       _trace('storage', reason: 'save_failed');
     });
     return _saving;
@@ -175,6 +184,13 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
 
   /// 裸字符串旧调用仍可使用；显式登录/退出建立新的会话代次。
   Future<void> setCookie(String value,
+      {bool freshLogin = false, Object? cookieMetadata}) {
+    if (!_shutdown.isAccepting) return Future<void>.value();
+    return _shutdown.track<void>(() => _setCookie(value,
+        freshLogin: freshLogin, cookieMetadata: cookieMetadata));
+  }
+
+  Future<void> _setCookie(String value,
       {bool freshLogin = false, Object? cookieMetadata}) {
     final oldUid = uid;
     _generation++;
@@ -199,7 +215,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
     final saved = _persist();
     if (automaticChecks && logined.value) {
       // 只有 recover 等待 check；check 不反向等待 recover，避免互等。
-      unawaited(recoverSession());
+      unawaited(_startRecoverSession());
     }
     return saved;
   }
@@ -216,6 +232,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
 
   /// 仅在副本裁剪到期项；已接受的 header/metadata 不随读取而改变。
   Future<void> checkSession({bool force = false}) {
+    if (!_shutdown.isAccepting) return Future<void>.value();
     if (cookie.isEmpty) {
       _trace('check', reason: 'empty_session');
       return Future.value();
@@ -233,7 +250,8 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
     _lastCheck = _now();
     final generation = _generation;
     final revision = _cookieRevision;
-    final future = _check(generation, revision, cookie, _candidate());
+    final future = _shutdown.track<_HuyaSessionState>(
+        () => _check(generation, revision, cookie, _candidate()));
     _checking = future;
     unawaited(future.whenComplete(() {
       if (identical(_checking, future)) _checking = null;
@@ -284,6 +302,11 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
 
   /// 只有同账号候选经主站明确确认后才返回 true，不自动重发弹幕。
   Future<bool> recoverSession() {
+    if (!_shutdown.isAccepting) return Future<bool>.value(false);
+    return _startRecoverSession();
+  }
+
+  Future<bool> _startRecoverSession() {
     if (cookie.isEmpty) {
       _trace('recover', reason: 'empty_session');
       return Future.value(false);
@@ -293,7 +316,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
       _trace('recover', reason: 'joined');
       return pending;
     }
-    final future = _recover(_generation);
+    final future = _shutdown.track<bool>(() => _recover(_generation));
     _recovering = future;
     unawaited(future.whenComplete(() {
       if (identical(_recovering, future)) _recovering = null;
@@ -501,7 +524,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
       _trace('harvest', reason: 'joined');
       return pending;
     }
-    final future = () async {
+    final future = _shutdown.track<_HuyaHarvestResult>(() async {
       try {
         _trace('harvest', reason: 'start');
         var context = base;
@@ -536,7 +559,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
         _trace('harvest', reason: 'failed');
         return const _HuyaHarvestResult();
       }
-    }();
+    });
     _harvesting = future;
     _harvestGeneration = generation;
     _harvestRevision = revision;
@@ -550,6 +573,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
 
   /// 手动/登录补全也必须经过同账号主站验证；失败不提交、不标记失效。
   Future<void> harvestCookie() {
+    if (!_shutdown.isAccepting) return Future<void>.value();
     if (cookie.isEmpty) {
       _trace('complete', reason: 'empty_session');
       return Future.value();
@@ -559,7 +583,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
     final generation = _generation;
     final revision = _cookieRevision;
     final expected = cookie;
-    final future = () async {
+    final future = _shutdown.track<void>(() async {
       final candidate =
           await _harvestCandidate(generation, revision, expected, _candidate());
       if (candidate.candidate == null || !_isCurrent(generation, revision)) {
@@ -567,7 +591,7 @@ class HuyaAccountService extends GetxService with WidgetsBindingObserver {
       }
       await _validate(generation, revision, expected, candidate.candidate!,
           stage: 'complete');
-    }();
+    });
     _completing = future;
     unawaited(future.whenComplete(() {
       if (identical(_completing, future)) _completing = null;

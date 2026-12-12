@@ -81,6 +81,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   final _pendingDanmaku = <(MultiLiveRoomSession, String)>{};
   final _reloadingRoomIds = <String>{};
   Future<void>? _closingFuture;
+  final Set<MultiLiveRoomSession> _closingSessions = {};
   final _stopPicking = Completer<MultiLiveRoomSpec?>();
 
   @override
@@ -260,12 +261,12 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   }
 
   Future<void> _release(MultiLiveRoomSession session) async {
+    _closingSessions.add(session);
     session.removeListener(_notify);
-    try {
-      await session.close();
-    } finally {
-      session.dispose();
-    }
+    await session.close();
+    // 包括导航前已移除但未成功关闭的会话，成功后才放弃重试所有权。
+    session.dispose();
+    _closingSessions.remove(session);
   }
 
   MultiLiveLayoutNode? _defaultLayout(Iterable<String> ids) =>
@@ -641,25 +642,29 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   Future<void> close() {
     _closing = true;
     if (!_stopPicking.isCompleted) _stopPicking.complete(null);
-    return _closingFuture ??= _close();
+    return _closingFuture ??=
+        _close().catchError((Object error, StackTrace stack) {
+      _closingFuture = null;
+      Error.throwWithStackTrace(error, stack);
+    });
   }
 
   Future<void> _close() async {
     await _operations;
-    final sessions = _sessions.values.toList();
+    _closingSessions.addAll(_sessions.values);
+    final sessions = _closingSessions.toList();
     _sessions.clear();
     _bodyBuilders.clear();
     _setSelected(null);
     _maximized = null;
     _layout = null;
-    try {
-      await _syncSender();
-    } catch (_) {
-      // Session disposal is still required when lease release fails.
-    } finally {
-      _sender = null;
-      await Future.wait([_writer.flush(), ...sessions.map(_release)]);
-    }
+    // 先排空已接纳的租约操作，最终释放由会话负责并保留失败项。
+    await _leases;
+    _sender = null;
+    await Future.wait<void>([
+      _writer.flush(),
+      ...sessions.map(_release),
+    ]);
   }
 
   @override

@@ -114,3 +114,6 @@ flutter:
 dependency_overrides:
   canvas_danmaku:
     path: third_party/canvas_danmaku
+  # Windows通知FFI：捕获原生异常并有限重建断开的COM接口。
+  flutter_local_notifications_windows:
+    path: third_party/flutter_local_notifications_windows

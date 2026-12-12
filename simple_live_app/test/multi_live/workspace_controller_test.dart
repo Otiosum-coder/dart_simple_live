@@ -64,6 +64,8 @@ class _Driver implements MultiLiveRoomDriver {
   Completer<void>? closing;
   Completer<void>? releasing;
   Completer<String?>? sending;
+  int releaseCalls = 0;
+  int closeCalls = 0;
   final started = Completer<void>();
   final closeStarted = Completer<void>();
   final releaseStarted = Completer<void>();
@@ -89,8 +91,9 @@ class _Driver implements MultiLiveRoomDriver {
         harness.peakSenders = harness.active.length;
       }
     } else {
+      if (harness.active.contains(id)) releaseCalls++;
       if (harness.active.contains(id) && releasing != null) {
-        releaseStarted.complete();
+        if (!releaseStarted.isCompleted) releaseStarted.complete();
         await releasing!.future;
       }
       harness.active.remove(id);
@@ -106,7 +109,8 @@ class _Driver implements MultiLiveRoomDriver {
 
   @override
   Future<void> close() async {
-    closeStarted.complete();
+    closeCalls++;
+    if (!closeStarted.isCompleted) closeStarted.complete();
     await closing?.future;
     harness.active.remove(id);
     harness.events.add('closed:$id');
@@ -311,6 +315,64 @@ void main() {
     expect(h.drivers['a']!.volumes, [100, 29]);
     expect(h.drivers['b']!.volumes, [100, 61]);
     expect(h.peakSenders, 1);
+    // Room b owns two distinct leases: before the first switch and at exit.
+    await h.model.close();
+    expect(h.drivers['b']!.releaseCalls, 2);
+    expect(h.drivers.values.map((driver) => driver.closeCalls), [1, 1]);
+    expect(h.active, isEmpty);
+  });
+
+  test('shutdown retries a failed flush without releasing closed rooms again',
+      () async {
+    var writes = 0;
+    final h = _Harness(TargetPlatform.windows, write: (_) async {
+      writes++;
+      if (writes == 1) throw StateError('workspace flush failed');
+    });
+    await h.model.addSpec(spec('a'));
+    await expectLater(h.model.close(), throwsStateError);
+    expect(h.drivers['a']!.closeCalls, 1);
+    await h.model.close();
+    expect(writes, 2);
+    expect(h.drivers['a']!.closeCalls, 1);
+    h.model.dispose();
+  });
+
+  test('shutdown retries a removed room whose native close failed', () async {
+    final h = _Harness(TargetPlatform.windows);
+    await h.model.addSpec(spec('a'));
+    final id = h.model.rooms.single.id;
+    final driver = h.drivers['a']!;
+    driver.closing = Completer<void>();
+    final removing = h.model.closeRoom(id);
+    final failed = expectLater(removing, throwsStateError);
+    await driver.closeStarted.future;
+    driver.closing!.completeError(StateError('native close failed'));
+    await failed;
+    expect(h.model.rooms, isEmpty);
+    driver.closing = null;
+    await h.model.close();
+    expect(driver.closeCalls, 2);
+    expect(driver.releaseCalls, 1);
+    h.model.dispose();
+  });
+
+  test('shutdown retries a failed player without repeating sender release',
+      () async {
+    final h = _Harness(TargetPlatform.windows);
+    await h.model.addSpec(spec('a'));
+    final driver = h.drivers['a']!;
+    driver.closing = Completer<void>();
+    final failed = expectLater(h.model.close(), throwsStateError);
+    await driver.closeStarted.future;
+    driver.closing!.completeError(StateError('native close failed'));
+    await failed;
+    expect(driver.releaseCalls, 1);
+    driver.closing = null;
+    await h.model.close();
+    expect(driver.closeCalls, 2);
+    expect(driver.releaseCalls, 1);
+    h.model.dispose();
   });
 
   test('excess restore does not allocate or overwrite until an explicit edit',
