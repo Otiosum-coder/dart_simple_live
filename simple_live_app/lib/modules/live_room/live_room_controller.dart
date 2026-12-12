@@ -1757,48 +1757,23 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     DBService.instance.addOrUpdateHistory(history);
   }
 
-  /// 迁移旧房间号时先落盘新项与标签关系，再删除旧项。
+  final Set<Future<void>> _followMigrations = {};
+
+  /// 迁移整体交由关注服务接纳，避免退出截断后半段标签和删除写入。
   Future<void> migrateFollowUserId(
     String oldRoomId,
     String newRoomId,
-  ) async {
-    final service = FollowService.instance;
-    final db = DBService.instance;
-    final oldId = '${site.id}_$oldRoomId';
-    final newId = '${site.id}_$newRoomId';
-    final old = service.getFollowUser(oldId) ?? db.followBox.get(oldId);
-    if (old == null) return;
-
-    var target = service.getFollowUser(newId) ?? db.followBox.get(newId);
-    if (target == null) {
-      target = FollowUser(
-        id: newId,
-        roomId: newRoomId,
-        siteId: old.siteId,
-        userName: detail.value!.userName,
-        face: detail.value!.userAvatar,
-        addTime: old.addTime,
-        tag: old.tag,
-        isSpecial: old.isSpecial,
-      );
-      target.liveStatus.value = old.liveStatus.value;
-      target.liveStartTime = old.liveStartTime;
-      target.lastLiveTime = old.lastLiveTime;
-      target.roomNotFound = old.roomNotFound;
-      await service.addFollow(target);
-    } else if (old.isSpecial && !target.isSpecial) {
-      // 新 ID 已存在时仅合并星标，保留它的资料和关注时间。
-      await service.setSpecialFollow(target, true);
-    }
-
-    for (final tag in db.getFollowTagList()) {
-      if (!tag.userId.contains(oldId)) continue;
-      final userIds =
-          tag.userId.map((id) => id == oldId ? newId : id).toSet().toList();
-      await db.updateFollowTag(tag.copyWith(userId: userIds));
-    }
-    service.getAllTagList();
-    await service.removeFollow(old);
+  ) {
+    if (_roomClosing || isClosed) return Future<void>.value();
+    final task = FollowService.instance.migrateFollowUserId(
+      siteId: site.id,
+      oldRoomId: oldRoomId,
+      newRoomId: newRoomId,
+      userName: detail.value?.userName ?? '',
+      userAvatar: detail.value?.userAvatar ?? '',
+    );
+    _followMigrations.add(task);
+    return task.whenComplete(() => _followMigrations.remove(task));
   }
 
   /// 直播间所有布局的关注按钮都打开共用管理菜单。

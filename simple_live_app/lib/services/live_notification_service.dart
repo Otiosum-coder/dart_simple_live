@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart' as permission;
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
+import 'package:simple_live_app/services/windows_desktop_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -28,6 +29,7 @@ class LiveNotificationService extends GetxService
   bool _navigationReady = false;
   String? _pendingPayload;
   bool _openingRoom = false;
+  bool _stopping = false;
 
   bool get systemManagedPermission => Platform.isWindows || Platform.isLinux;
   bool get _isDesktop =>
@@ -75,10 +77,10 @@ class LiveNotificationService extends GetxService
       );
       ready.value = initialized ?? true;
       await refreshPermission();
-    } catch (error, stackTrace) {
+    } catch (_, stackTrace) {
       ready.value = false;
       permissionGranted.value = false;
-      Log.logPrint('系统通知初始化失败: $error\n$stackTrace');
+      Log.e('系统通知初始化失败', stackTrace);
     }
     if (!ready.value) return;
     try {
@@ -87,9 +89,9 @@ class LiveNotificationService extends GetxService
         _pendingPayload = launch?.notificationResponse?.payload;
         unawaited(_openPendingPayload());
       }
-    } catch (error) {
+    } catch (_) {
       // 部分桌面环境不提供冷启动载荷，不影响进程内通知和点击。
-      Log.logPrint('读取通知启动信息失败: $error');
+      Log.logPrint('读取通知启动信息失败');
     }
   }
 
@@ -121,8 +123,8 @@ class LiveNotificationService extends GetxService
         // 插件无法查询 Windows/Linux 的系统开关；设置页明确显示「由系统管理」。
         permissionGranted.value = systemManagedPermission;
       }
-    } catch (error) {
-      Log.logPrint('检查系统通知权限失败: $error');
+    } catch (_) {
+      Log.logPrint('检查系统通知权限失败');
       permissionGranted.value = false;
     }
   }
@@ -151,8 +153,8 @@ class LiveNotificationService extends GetxService
       }
       await refreshPermission();
       return permissionGranted.value;
-    } catch (error) {
-      Log.logPrint('申请系统通知权限失败: $error');
+    } catch (_) {
+      Log.logPrint('申请系统通知权限失败');
       return false;
     } finally {
       requestingPermission.value = false;
@@ -166,9 +168,11 @@ class LiveNotificationService extends GetxService
     bool Function()? canShow,
   }) async {
     try {
-      if (canShow?.call() == false || !ready.value) return;
+      if (_stopping || canShow?.call() == false || !ready.value) return;
       await refreshPermission();
-      if (canShow?.call() == false || !permissionGranted.value) return;
+      if (_stopping || canShow?.call() == false || !permissionGranted.value) {
+        return;
+      }
       final site = Sites.allSites[siteId];
       if (site == null || roomId.isEmpty) return;
       final payload = jsonEncode({'siteId': siteId, 'roomId': roomId});
@@ -191,13 +195,15 @@ class LiveNotificationService extends GetxService
         ),
         payload: payload,
       );
-    } catch (error) {
-      Log.logPrint('显示开播通知失败: $error');
+    } catch (_) {
+      Log.logPrint('显示开播通知失败');
     }
   }
 
   void _onNotificationResponse(NotificationResponse response) {
-    if (response.payload == null || response.payload!.isEmpty) return;
+    if (_stopping || response.payload == null || response.payload!.isEmpty) {
+      return;
+    }
     _pendingPayload = response.payload;
     unawaited(_openPendingPayload());
   }
@@ -208,7 +214,7 @@ class LiveNotificationService extends GetxService
   }
 
   Future<void> _openPendingPayload() async {
-    if (!_navigationReady || _openingRoom) return;
+    if (_stopping || !_navigationReady || _openingRoom) return;
     final payload = _pendingPayload;
     if (payload == null) return;
     _pendingPayload = null;
@@ -218,20 +224,30 @@ class LiveNotificationService extends GetxService
       final site = Sites.allSites[data['siteId']];
       final roomId = data['roomId'] as String?;
       if (site == null || roomId == null || roomId.isEmpty) return;
-      if (_isDesktop) {
+      final desktop = WindowsDesktopService.maybe;
+      if (Platform.isWindows && desktop != null) {
+        await desktop.showMainWindow();
+      } else if (_isDesktop) {
         if (await windowManager.isMinimized()) await windowManager.restore();
         await windowManager.show();
         await windowManager.focus();
       }
+      if (_stopping) return;
       await AppNavigator.toLiveRoomDetail(
           site: site, roomId: roomId, reuseActiveRoom: true);
-    } catch (error) {
-      Log.logPrint('打开开播通知失败: $error');
+    } catch (_) {
+      Log.logPrint('打开开播通知失败');
       SmartDialog.showToast('无法打开该直播间');
     } finally {
       _openingRoom = false;
       if (_pendingPayload != null) unawaited(_openPendingPayload());
     }
+  }
+
+  void stopForQuit() {
+    _stopping = true;
+    _navigationReady = false;
+    _pendingPayload = null;
   }
 
   Future<void> openNotificationSettings() async {
@@ -246,8 +262,8 @@ class LiveNotificationService extends GetxService
       } else {
         SmartDialog.showToast('请在桌面系统的通知设置中启用 Simple Live');
       }
-    } catch (error) {
-      Log.logPrint('打开系统通知设置失败: $error');
+    } catch (_) {
+      Log.logPrint('打开系统通知设置失败');
       SmartDialog.showToast('请在系统设置中允许 Simple Live 发送通知');
     }
   }

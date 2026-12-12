@@ -7,6 +7,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
+import 'package:hive/hive.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
@@ -24,6 +25,20 @@ import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
 class FollowService extends GetxService {
+  FollowService({Future<void> Function()? flushForShutdown})
+      : _flushForShutdown = flushForShutdown ?? _flushOpenBoxes;
+
+  final Future<void> Function() _flushForShutdown;
+
+  static Future<void> _flushOpenBoxes() async {
+    await Future.wait<void>([
+      if (Hive.isBoxOpen('FollowUser'))
+        Hive.box<FollowUser>('FollowUser').flush(),
+      if (Hive.isBoxOpen('FollowUserTag'))
+        Hive.box<FollowUserTag>('FollowUserTag').flush(),
+    ]);
+  }
+
   StreamSubscription<dynamic>? subscription;
   static FollowService get instance => Get.find<FollowService>();
 
@@ -60,51 +75,97 @@ class FollowService extends GetxService {
   Future<void>? _refreshFuture;
   bool _checkingReminders = false;
   int _reminderGeneration = 0;
+  bool _shuttingDown = false;
+  bool _pollingStopped = false;
+  Future<void>? _shutdownFuture;
+  final Set<Future<void>> _pendingTasks = {};
+  final Set<Future<void> Function()> _failedTasks = {};
+  final Set<String> _shutdownStepsDone = {};
+  StreamSubscription<dynamic>? _shutdownListener;
+
+  bool get _active => !_shuttingDown && !isClosed;
+  bool get _pollingActive => _active && !_pollingStopped;
+
+  /// 退出第一阶段只停自动生产者，房间迁移等写事务仍由 _run 接纳。
+  void stopPollingForShutdown() {
+    if (_pollingStopped) return;
+    _pollingStopped = true;
+    _reminderGeneration++;
+    updateTimer?.cancel();
+    _reminderTimer?.cancel();
+  }
+
+  Future<void> _run(Future<void> Function() work) {
+    if (!_active) return Future<void>.value();
+    return _trackTask(work);
+  }
+
+  Future<void> _trackTask(Future<void> Function() work) {
+    late final Future<void> task;
+    task = Future<void>.sync(work).then<void>((_) {
+      _failedTasks.remove(work);
+    }, onError: (Object error, StackTrace stack) {
+      if (_pollingStopped) _failedTasks.add(work);
+      Error.throwWithStackTrace(error, stack);
+    }).whenComplete(() => _pendingTasks.remove(task));
+    _pendingTasks.add(task);
+    return task;
+  }
+
+  void _background(Future<void> work) {
+    unawaited(work.catchError((Object error, StackTrace stack) {
+      Log.logPrint('关注后台任务失败: $error');
+    }));
+  }
 
   @override
   void onInit() {
+    if (!_pollingActive) return;
     subscription = EventBus.instance.listen(Constant.kUpdateFollow, (p0) {
-      loadData(updateStatus: false);
+      if (!_pollingActive) return;
+      _background(loadData(updateStatus: false));
     });
     initTimer();
-    unawaited(loadData(updateStatus: false));
+    _background(loadData(updateStatus: false));
     initReminderTimer();
     super.onInit();
   }
 
   // 添加标签
-  Future<void> addFollowUserTag(String tag) async {
-    // 判断待添加tag是否已存在，存在则return
-    if (followTagList.any((item) => item.tag == tag)) {
-      SmartDialog.showToast("标签名重复，修改失败");
-      return;
-    }
-    FollowUserTag item = await DBService.instance.addFollowTag(tag);
-    followTagList.add(item);
-  }
+  Future<void> addFollowUserTag(String tag) => _run(() async {
+        // 判断待添加tag是否已存在，存在则return
+        if (followTagList.any((item) => item.tag == tag)) {
+          SmartDialog.showToast("标签名重复，修改失败");
+          return;
+        }
+        FollowUserTag item = await DBService.instance.addFollowTag(tag);
+        followTagList.add(item);
+      });
 
   // 删除标签
-  Future<void> delFollowUserTag(FollowUserTag tag) async {
-    followTagList.remove(tag);
-    await DBService.instance.deleteFollowTag(tag.id);
-  }
+  Future<void> delFollowUserTag(FollowUserTag tag) => _run(() async {
+        followTagList.remove(tag);
+        await DBService.instance.deleteFollowTag(tag.id);
+      });
 
   // 获取用户自定义标签列表
   void getAllTagList() {
+    if (!_active) return;
     var list = DBService.instance.getFollowTagList();
     followTagList.assignAll(list);
   }
 
   // 修改标签
-  void updateFollowUserTag(FollowUserTag tag) {
-    DBService.instance.updateFollowTag(tag);
-    // 查找并修改
-    var index = followTagList.indexWhere((oTag) => oTag.id == tag.id);
-    followTagList[index] = tag;
-  }
+  Future<void> updateFollowUserTag(FollowUserTag tag) => _run(() async {
+        await DBService.instance.updateFollowTag(tag);
+        // 查找并修改
+        var index = followTagList.indexWhere((oTag) => oTag.id == tag.id);
+        if (_active && index >= 0) followTagList[index] = tag;
+      });
 
   // 根据标签筛选数据
   void filterDataByTag(FollowUserTag tag) {
+    if (!_active) return;
     curTagFollowList.clear();
     // 用一个新的列表来存储需要删除的 userId
     List<String> toRemove = [];
@@ -122,7 +183,9 @@ class FollowService extends GetxService {
     tag.userId.removeWhere((id) => toRemove.contains(id));
     // 更新数据库
     if (toRemove.isNotEmpty) {
-      DBService.instance.updateFollowTag(tag);
+      _background(_run(() async {
+        await DBService.instance.updateFollowTag(tag);
+      }));
     }
     // 标签内排序
     curTagFollowList
@@ -136,76 +199,135 @@ class FollowService extends GetxService {
     return null;
   }
 
-  Future<void> addFollow(FollowUser follow) async {
-    final old = getFollowUser(follow.id);
-    await DBService.instance.addFollow(follow);
-    final index = followList.indexWhere((item) => item.id == follow.id);
-    if (index < 0) {
-      followList.add(follow);
-    } else {
-      followList[index] = follow;
-    }
-    if (old?.isSpecial != follow.isSpecial) _reminderTracker.forget(follow.id);
-    filterData();
-    if (follow.isSpecial && old == null) unawaited(updateLiveStatus(follow));
-  }
+  Future<void> addFollow(FollowUser follow) => _run(() => _addFollow(follow));
 
-  Future<void> setSpecialFollow(FollowUser follow, bool value) async {
-    final current = getFollowUser(follow.id);
-    if (current == null || current.isSpecial == value) return;
-    final old = current.isSpecial;
-    current.isSpecial = value;
-    try {
-      await DBService.instance.addFollow(current);
-    } catch (_) {
-      current.isSpecial = old;
-      rethrow;
-    }
-    _reminderTracker.forget(current.id);
-    filterData();
-    // 刚设为特别关注时重新建基线，已在播的主播不会突然补发通知。
-    if (value) unawaited(updateLiveStatus(current));
-  }
-
-  Future<void> removeFollow(FollowUser follow) async {
-    await DBService.instance.deleteFollow(follow.id);
-    _reminderTracker.forget(follow.id);
-    _lastStatusChecks.remove(follow.id);
-    followList.removeWhere((item) => item.id == follow.id);
-    for (final tag in DBService.instance.getFollowTagList()) {
-      if (tag.userId.contains(follow.id)) {
-        tag.userId.removeWhere((id) => id == follow.id);
-        await DBService.instance.updateFollowTag(tag);
+  Future<void> _addFollow(FollowUser follow) async {
+        final old = getFollowUser(follow.id);
+        await DBService.instance.addFollow(follow);
+        final index = followList.indexWhere((item) => item.id == follow.id);
+        if (index < 0) {
+          followList.add(follow);
+        } else {
+          followList[index] = follow;
+        }
+        if (old?.isSpecial != follow.isSpecial) {
+          _reminderTracker.forget(follow.id);
+        }
+        filterData();
+        if (follow.isSpecial && old == null) {
+          _background(updateLiveStatus(follow));
+        }
       }
-    }
-    getAllTagList();
-    filterData();
-  }
 
-  Future<void> setFollowTags(FollowUser follow, List<String> tagIds) async {
-    final current = getFollowUser(follow.id);
-    if (current == null) return;
-    final selected = tagIds.toSet();
-    final tags = DBService.instance.getFollowTagList();
-    for (final tag in tags) {
-      final contains = tag.userId.contains(current.id);
-      if (selected.contains(tag.id) == contains) continue;
-      tag.userId.removeWhere((id) => id == current.id);
-      if (selected.contains(tag.id)) tag.userId.add(current.id);
-      await DBService.instance.updateFollowTag(tag);
+  Future<void> setSpecialFollow(FollowUser follow, bool value) =>
+      _run(() => _setSpecialFollow(follow, value));
+
+  Future<void> _setSpecialFollow(FollowUser follow, bool value) async {
+        final current = getFollowUser(follow.id);
+        if (current == null || current.isSpecial == value) return;
+        final old = current.isSpecial;
+        current.isSpecial = value;
+        try {
+          await DBService.instance.addFollow(current);
+        } catch (_) {
+          current.isSpecial = old;
+          rethrow;
+        }
+        _reminderTracker.forget(current.id);
+        filterData();
+        // 刚设为特别关注时重新建基线，已在播的主播不会突然补发通知。
+        if (value) _background(updateLiveStatus(current));
+      }
+
+  Future<void> removeFollow(FollowUser follow) => _run(() => _removeFollow(follow));
+
+  Future<void> _removeFollow(FollowUser follow) async {
+        await DBService.instance.deleteFollow(follow.id);
+        _reminderTracker.forget(follow.id);
+        _lastStatusChecks.remove(follow.id);
+        followList.removeWhere((item) => item.id == follow.id);
+        for (final tag in DBService.instance.getFollowTagList()) {
+          if (tag.userId.contains(follow.id)) {
+            tag.userId.removeWhere((id) => id == follow.id);
+            await DBService.instance.updateFollowTag(tag);
+          }
+        }
+        getAllTagList();
+        filterData();
+      }
+
+  /// 一次接纳整个迁移；退出停止生产者后，已接纳的标签和删除写入仍须完成。
+  Future<void> migrateFollowUserId({
+    required String siteId,
+    required String oldRoomId,
+    required String newRoomId,
+    required String userName,
+    required String userAvatar,
+  }) => _run(() async {
+    final db = DBService.instance;
+    final oldId = '${siteId}_$oldRoomId';
+    final newId = '${siteId}_$newRoomId';
+    final old = getFollowUser(oldId) ?? db.followBox.get(oldId);
+    if (old == null) return;
+
+    var target = getFollowUser(newId) ?? db.followBox.get(newId);
+    if (target == null) {
+      target = FollowUser(
+        id: newId,
+        roomId: newRoomId,
+        siteId: old.siteId,
+        userName: userName,
+        face: userAvatar,
+        addTime: old.addTime,
+        tag: old.tag,
+        isSpecial: old.isSpecial,
+      );
+      target.liveStatus.value = old.liveStatus.value;
+      target.liveStartTime = old.liveStartTime;
+      target.lastLiveTime = old.lastLiveTime;
+      target.roomNotFound = old.roomNotFound;
+      await _addFollow(target);
+    } else if (old.isSpecial && !target.isSpecial) {
+      // 新 ID 已存在时仅合并星标，保留它的资料和关注时间。
+      await _setSpecialFollow(target, true);
     }
-    current.tag = tags
-            .where((tag) => selected.contains(tag.id))
-            .map((tag) => tag.tag)
-            .firstOrNull ??
-        '全部';
-    await DBService.instance.addFollow(current);
+
+    for (final tag in db.getFollowTagList()) {
+      if (!tag.userId.contains(oldId)) continue;
+      final userIds =
+          tag.userId.map((id) => id == oldId ? newId : id).toSet().toList();
+      await db.updateFollowTag(tag.copyWith(userId: userIds));
+    }
     getAllTagList();
-    filterData();
-  }
+    await _removeFollow(old);
+  });
+
+  Future<void> setFollowTags(FollowUser follow, List<String> tagIds) =>
+      _run(() async {
+        final current = getFollowUser(follow.id);
+        if (current == null) return;
+        final selected = tagIds.toSet();
+        final tags = DBService.instance.getFollowTagList();
+        for (final tag in tags) {
+          final contains = tag.userId.contains(current.id);
+          if (selected.contains(tag.id) == contains) continue;
+          tag.userId.removeWhere((id) => id == current.id);
+          if (selected.contains(tag.id)) tag.userId.add(current.id);
+          await DBService.instance.updateFollowTag(tag);
+        }
+        current.tag = tags
+                .where((tag) => selected.contains(tag.id))
+                .map((tag) => tag.tag)
+                .firstOrNull ??
+            '全部';
+        await DBService.instance.addFollow(current);
+        getAllTagList();
+        filterData();
+      });
 
   void initReminderTimer({bool resetBaseline = false}) {
     _reminderTimer?.cancel();
+    if (!_pollingActive) return;
     if (resetBaseline) {
       _reminderGeneration++;
       _reminderTracker.clear();
@@ -213,42 +335,48 @@ class FollowService extends GetxService {
     }
     if (!AppSettingsController.instance.specialFollowNotifyEnable.value) return;
     _reminderTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      unawaited(checkSpecialFollows());
+      _background(checkSpecialFollows());
     });
-    unawaited(checkSpecialFollows());
+    _background(checkSpecialFollows());
   }
 
-  Future<void> checkSpecialFollows() async {
-    if (_checkingReminders ||
-        !AppSettingsController.instance.specialFollowNotifyEnable.value) {
-      return;
-    }
-    _checkingReminders = true;
-    try {
-      final queue =
-          Queue<FollowUser>.from(followList.where((item) => item.isSpecial));
-      Future<void> worker() async {
-        while (queue.isNotEmpty &&
-            !isClosed &&
-            AppSettingsController.instance.specialFollowNotifyEnable.value) {
-          final item = queue.removeFirst();
-          final last = _lastStatusChecks[item.id];
-          if (last != null &&
-              DateTime.now().difference(last) < const Duration(seconds: 45)) {
-            continue;
-          }
-          await updateLiveStatus(item);
+  Future<void> checkSpecialFollows() => !_pollingActive
+      ? Future<void>.value()
+      : _run(() async {
+        if (_checkingReminders ||
+            !AppSettingsController.instance.specialFollowNotifyEnable.value) {
+          return;
         }
-      }
+        _checkingReminders = true;
+        try {
+          final queue = Queue<FollowUser>.from(
+              followList.where((item) => item.isSpecial));
+          Future<void> worker() async {
+            while (queue.isNotEmpty &&
+                _pollingActive &&
+                AppSettingsController
+                    .instance.specialFollowNotifyEnable.value) {
+              final item = queue.removeFirst();
+              final last = _lastStatusChecks[item.id];
+              if (last != null &&
+                  DateTime.now().difference(last) <
+                      const Duration(seconds: 45)) {
+                continue;
+              }
+              await updateLiveStatus(item);
+            }
+          }
 
-      await Future.wait(List.generate(4, (_) => worker()));
-    } finally {
-      _checkingReminders = false;
-      if (!isClosed) filterData();
-    }
-  }
+          await Future.wait(List.generate(4, (_) => worker()));
+        } finally {
+          _checkingReminders = false;
+          if (_active) filterData();
+        }
+      });
 
   void initTimer() {
+    updateTimer?.cancel();
+    if (!_pollingActive) return;
     if (AppSettingsController.instance.autoUpdateFollowEnable.value) {
       updateTimer?.cancel();
       updateTimer = Timer.periodic(
@@ -257,7 +385,7 @@ class FollowService extends GetxService {
                 AppSettingsController.instance.autoUpdateFollowDuration.value),
         (timer) {
           Log.logPrint("Update Follow Timer");
-          loadData();
+          _background(loadData());
         },
       );
     } else {
@@ -265,30 +393,34 @@ class FollowService extends GetxService {
     }
   }
 
-  Future<void> loadData({bool updateStatus = true}) async {
-    var list = DBService.instance.getFollowList();
-    getAllTagList();
-    final old = {for (final item in followList) item.id: item};
-    for (final item in list) {
-      final previous = old[item.id];
-      if (previous != null && !identical(previous, item)) {
-        item.liveStatus.value = previous.liveStatus.value;
-        item.liveStartTime = previous.liveStartTime;
-        item.lastLiveTime = previous.lastLiveTime;
-        item.roomNotFound = previous.roomNotFound;
-      }
-      if (previous?.isSpecial != item.isSpecial) {
-        _reminderTracker.forget(item.id);
-      }
-    }
-    final ids = list.map((item) => item.id).toSet();
-    _lastStatusChecks.removeWhere((id, _) => !ids.contains(id));
-    followList.assignAll(list);
-    _reminderTracker.retain(
-        list.where((item) => item.isSpecial).map((item) => item.id).toSet());
-    filterData();
-    if (updateStatus && list.isNotEmpty) await startUpdateStatus();
-  }
+  Future<void> loadData({bool updateStatus = true}) => !_pollingActive
+      ? Future<void>.value()
+      : _run(() async {
+        var list = DBService.instance.getFollowList();
+        getAllTagList();
+        final old = {for (final item in followList) item.id: item};
+        for (final item in list) {
+          final previous = old[item.id];
+          if (previous != null && !identical(previous, item)) {
+            item.liveStatus.value = previous.liveStatus.value;
+            item.liveStartTime = previous.liveStartTime;
+            item.lastLiveTime = previous.lastLiveTime;
+            item.roomNotFound = previous.roomNotFound;
+          }
+          if (previous?.isSpecial != item.isSpecial) {
+            _reminderTracker.forget(item.id);
+          }
+        }
+        final ids = list.map((item) => item.id).toSet();
+        _lastStatusChecks.removeWhere((id, _) => !ids.contains(id));
+        followList.assignAll(list);
+        _reminderTracker.retain(list
+            .where((item) => item.isSpecial)
+            .map((item) => item.id)
+            .toSet());
+        filterData();
+        if (updateStatus && list.isNotEmpty) await startUpdateStatus();
+      });
 
   /// 获取最优并发数
   /// 根据 CPU 核心数和用户设置自动计算
@@ -330,7 +462,8 @@ class FollowService extends GetxService {
   }
 
   Future<void> startUpdateStatus() {
-    return _refreshFuture ??= _refreshAllStatuses().whenComplete(() {
+    if (!_pollingActive) return Future<void>.value();
+    return _refreshFuture ??= _run(_refreshAllStatuses).whenComplete(() {
       _refreshFuture = null;
     });
   }
@@ -340,10 +473,11 @@ class FollowService extends GetxService {
     updating.value = true;
     try {
       await prepareBiliFollowing();
+      if (!_pollingActive) return;
       final queue =
           Queue<FollowUser>.from(interleaveByPlatform(followList.toList()));
       Future<void> worker() async {
-        while (queue.isNotEmpty && !isClosed) {
+        while (queue.isNotEmpty && _pollingActive) {
           await updateLiveStatus(queue.removeFirst());
           updatedCount++;
         }
@@ -351,9 +485,9 @@ class FollowService extends GetxService {
 
       await Future.wait(
           List.generate(getOptimalConcurrency().clamp(1, 20), (_) => worker()));
-      if (!isClosed) saveBiliFollowingCache();
+      if (_active) await saveBiliFollowingCache();
     } finally {
-      if (!isClosed) {
+      if (_active) {
         updating.value = false;
         filterData();
       }
@@ -363,59 +497,61 @@ class FollowService extends GetxService {
   bool _biliCacheLoaded = false;
 
   /// B站关注列表批量预取（目标驱动 + 持久化 + 渐进补齐）
-  Future<void> prepareBiliFollowing() async {
-    try {
-      // 确保站点已注入登录 Cookie（BiliBiliAccountService 是异步加载的，
-      // 刷新可能早于它完成，这里主动同步一次）
-      if (BiliBiliAccountService.instance.logined.value) {
-        BiliBiliAccountService.instance.setSite();
-      }
-      var live = Sites.allSites[Constant.kBiliBili]?.liveSite;
-      if (live is! BiliBiliSite || live.cookie.isEmpty) {
-        Log.logPrint("B站未登录，跳过关注列表批量预取");
-        return;
-      }
-      // 冷启动先恢复上次的缓存，界面立刻有数据
-      if (!_biliCacheLoaded) {
-        _biliCacheLoaded = true;
-        var saved = LocalStorageService.instance
-            .getValue(LocalStorageService.kBiliFollowingCache, "");
-        if (saved.isNotEmpty) {
-          live.importFollowingCacheJson(saved);
+  Future<void> prepareBiliFollowing() => _run(() async {
+        try {
+          // 确保站点已注入登录 Cookie（BiliBiliAccountService 是异步加载的，
+          // 刷新可能早于它完成，这里主动同步一次）
+          if (BiliBiliAccountService.instance.logined.value) {
+            BiliBiliAccountService.instance.setSite();
+          }
+          var live = Sites.allSites[Constant.kBiliBili]?.liveSite;
+          if (live is! BiliBiliSite || live.cookie.isEmpty) {
+            Log.logPrint("B站未登录，跳过关注列表批量预取");
+            return;
+          }
+          // 冷启动先恢复上次的缓存，界面立刻有数据
+          if (!_biliCacheLoaded) {
+            _biliCacheLoaded = true;
+            var saved = LocalStorageService.instance
+                .getValue(LocalStorageService.kBiliFollowingCache, "");
+            if (saved.isNotEmpty) {
+              live.importFollowingCacheJson(saved);
+            }
+          }
+          var roomIds = followList
+              .where((e) => e.siteId == Constant.kBiliBili)
+              .map((e) => e.roomId)
+              .toList();
+          if (roomIds.isEmpty) {
+            return;
+          }
+          await live.primeFollowingStatus(roomIds);
+          if (_active) await saveBiliFollowingCache();
+        } catch (e) {
+          Log.logPrint(e);
         }
-      }
-      var roomIds = followList
-          .where((e) => e.siteId == Constant.kBiliBili)
-          .map((e) => e.roomId)
-          .toList();
-      if (roomIds.isEmpty) {
-        return;
-      }
-      await live.primeFollowingStatus(roomIds);
-      saveBiliFollowingCache();
-    } catch (e) {
-      Log.logPrint(e);
-    }
-  }
+      });
 
   /// 持久化 B站关注列表缓存（冷启动即可显示上次直播时间）
-  void saveBiliFollowingCache() {
-    try {
-      var live = Sites.allSites[Constant.kBiliBili]?.liveSite;
-      if (live is! BiliBiliSite || live.cookie.isEmpty) {
-        return;
-      }
-      LocalStorageService.instance.setValue(
-        LocalStorageService.kBiliFollowingCache,
-        live.exportFollowingCacheJson(),
-      );
-    } catch (e) {
-      Log.logPrint(e);
-    }
-  }
+  Future<void> saveBiliFollowingCache() => _run(() async {
+        try {
+          var live = Sites.allSites[Constant.kBiliBili]?.liveSite;
+          if (live is! BiliBiliSite || live.cookie.isEmpty) {
+            return;
+          }
+          await LocalStorageService.instance.setValue(
+            LocalStorageService.kBiliFollowingCache,
+            live.exportFollowingCacheJson(),
+          );
+        } catch (e) {
+          Log.logPrint(e);
+        }
+      });
 
   Future<void> updateLiveStatus(FollowUser item) {
-    return _statusQueries[item.id] ??= _queryLiveStatus(item).whenComplete(() {
+    if (!_pollingActive) return Future<void>.value();
+    return _statusQueries[item.id] ??=
+        _run(() => _queryLiveStatus(item)).whenComplete(() {
       _statusQueries.remove(item.id);
       _statusRevisions.remove(item.id);
     });
@@ -429,7 +565,7 @@ class FollowService extends GetxService {
       final status = await site.liveSite
           .getRoomStatus(roomId: item.roomId)
           .timeout(const Duration(seconds: 25));
-      if (isClosed ||
+      if (!_active ||
           !identical(getFollowUser(item.id), item) ||
           revision != (_statusRevisions[item.id] ?? 0) ||
           !status.querySucceeded) {
@@ -440,7 +576,7 @@ class FollowService extends GetxService {
       // 保留上次可信状态：查询失败并不代表下播。
       Log.logPrint('关注状态查询失败 ${item.id}: $e');
     } finally {
-      if (!isClosed && _refreshFuture == null && !_checkingReminders) {
+      if (_active && _refreshFuture == null && !_checkingReminders) {
         filterData();
       }
     }
@@ -467,16 +603,16 @@ class FollowService extends GetxService {
             querySucceeded: status.querySucceeded,
             roomNotFound: status.roomNotFound)) {
       final generation = _reminderGeneration;
-      unawaited(LiveNotificationService.instance.showLiveStarted(
-        siteId: item.siteId,
-        roomId: item.roomId,
-        userName: item.userName,
-        canShow: () =>
-            !isClosed &&
-            generation == _reminderGeneration &&
-            settings.specialFollowNotifyEnable.value &&
-            getFollowUser(item.id)?.isSpecial == true,
-      ));
+      _background(_run(() => LiveNotificationService.instance.showLiveStarted(
+            siteId: item.siteId,
+            roomId: item.roomId,
+            userName: item.userName,
+            canShow: () =>
+                _pollingActive &&
+                generation == _reminderGeneration &&
+                settings.specialFollowNotifyEnable.value &&
+                getFollowUser(item.id)?.isSpecial == true,
+          )));
     }
     return changed;
   }
@@ -490,6 +626,7 @@ class FollowService extends GetxService {
     required String requestedRoomId,
     required LiveRoomDetail detail,
   }) {
+    if (!_active) return;
     FollowUser? item;
     for (var e in followList) {
       if (e.siteId == siteId &&
@@ -521,6 +658,7 @@ class FollowService extends GetxService {
   }
 
   void filterData() {
+    if (!_active) return;
     followList.sort((a, b) {
       var status = b.liveStatus.value.compareTo(a.liveStatus.value);
       if (status != 0) {
@@ -688,29 +826,77 @@ class FollowService extends GetxService {
   String generateJson() =>
       jsonEncode(followList.map((item) => item.toJson()).toList());
 
-  Future inputJson(String content) async {
-    var data = jsonDecode(content);
+  Future<void> inputJson(String content) => _run(() async {
+        var data = jsonDecode(content);
 
-    for (var item in data) {
-      var follow = FollowUser.fromJson(item);
-      // 导入关注列表同时导入标签列表 此方法可优化为所有导入逻辑
-      if (follow.tag != "全部") {
-        // logic: 尝试添加，存在则返回已存在的对象
-        var tag = await DBService.instance.addFollowTag(follow.tag);
-        // 更新tag
-        tag.userId.addIf(!tag.userId.contains(follow.id), follow.id);
-        await DBService.instance.updateFollowTag(tag);
-      }
-      await DBService.instance.addFollow(follow);
+        for (var item in data) {
+          var follow = FollowUser.fromJson(item);
+          // 导入关注列表同时导入标签列表 此方法可优化为所有导入逻辑
+          if (follow.tag != "全部") {
+            // logic: 尝试添加，存在则返回已存在的对象
+            var tag = await DBService.instance.addFollowTag(follow.tag);
+            // 更新tag
+            tag.userId.addIf(!tag.userId.contains(follow.id), follow.id);
+            await DBService.instance.updateFollowTag(tag);
+          }
+          await DBService.instance.addFollow(follow);
+        }
+      });
+
+  /// 房间已关闭后冻结新事务；并发调用共享结果，失败保留给下一次退出重试。
+  Future<void> shutdown() {
+    if (_shutdownFuture != null) return _shutdownFuture!;
+    if (!_shuttingDown) {
+      _shuttingDown = true;
+      stopPollingForShutdown();
+      _shutdownListener = subscription;
+      subscription = null;
     }
+    return _shutdownFuture = _finishShutdown().catchError(
+        (Object error, StackTrace stack) {
+      _shutdownFuture = null;
+      Error.throwWithStackTrace(error, stack);
+    });
+  }
+
+  Future<void> _finishShutdown() async {
+    Object? failure;
+    StackTrace? failureStack;
+    Future<void> attempt(String step, Future<void> Function() cleanup) async {
+      if (_shutdownStepsDone.contains(step)) return;
+      try {
+        await cleanup();
+        _shutdownStepsDone.add(step);
+      } catch (error, stack) {
+        failure ??= error;
+        failureStack ??= stack;
+      }
+    }
+
+    // 本轮只重试此前失败的事务，本轮刚失败的事务由下一次退出重试。
+    final retries = _failedTasks.toList();
+    final pending = _pendingTasks.toList();
+    await Future.wait<void>([
+      attempt('listener', () async {
+        await _shutdownListener?.cancel();
+        _shutdownListener = null;
+      }),
+      attempt('transactions', () async {
+        await Future.wait<void>([...pending, ...retries.map(_trackTask)]);
+      }),
+    ]);
+    if (_shutdownStepsDone.contains('transactions')) {
+      await attempt('flush', _flushForShutdown);
+    }
+    await attempt('stream', () async {
+      await _updatedListController.close();
+    });
+    if (failure != null) Error.throwWithStackTrace(failure!, failureStack!);
   }
 
   @override
   void onClose() {
-    updateTimer?.cancel();
-    _reminderTimer?.cancel();
-    subscription?.cancel();
-    unawaited(_updatedListController.close());
+    _background(shutdown());
     super.onClose();
   }
 }
