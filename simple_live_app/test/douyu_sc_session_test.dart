@@ -27,14 +27,32 @@ class _Danmaku extends Fake implements LiveDanmaku {
   Future<void> stop() async => stops++;
 }
 
+class _InitialSite extends DouyuSite {
+  List<LiveSuperChatMessage> messages = [];
+  int requests = 0;
+  @override
+  Future<List<LiveSuperChatMessage>> getSuperChatMessage({
+    required String roomId,
+  }) async {
+    requests++;
+    return messages;
+  }
+}
+
 class _Room extends LiveRoomController {
-  _Room({String siteId = 'douyu', String id = 'fixture'})
-      : super(pSite: Sites.allSites[siteId]!, pRoomId: id, embedded: true) {
+  _Room({String siteId = 'douyu', String id = 'fixture', Site? source})
+      : super(
+            pSite: source ?? Sites.allSites[siteId]!,
+            pRoomId: id,
+            embedded: true) {
     liveDanmaku = _Danmaku();
   }
 
   final backend = _Player();
+  DateTime? now;
   int reloads = 0;
+  @override
+  DateTime get superChatNow => now ?? super.superChatNow;
   @override
   Player get player => backend;
   @override
@@ -212,13 +230,259 @@ void main() {
     await second.closeRoom();
   });
 
-  for (final site in ['huya', 'bilibili']) {
-    testWidgets('$site 维持到期不收录及清理行为', (tester) async {
-      final room = _Room(siteId: site);
-      room.receive(_message('expired'));
-      expect(room.superChats, isEmpty);
-      room.superChats.add(_message('previously-active'));
+  for (final site in ['bilibili', 'douyu', 'huya']) {
+    testWidgets('$site 浮层10秒后消失，列表保留并在平台到期后显示已结束', (tester) async {
+      final room = _Room(siteId: site)..now = DateTime.now();
+      final receivedAt = room.now!;
+      final message = _message('ten-seconds',
+          endTime: receivedAt.add(const Duration(seconds: 30)));
+      room.receive(message);
+      expect(room.overlaySuperChats.single.expireAt,
+          receivedAt.add(const Duration(seconds: 10)));
+      await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: _ScPage(room).buildSuperChats())));
+      room.now = receivedAt.add(const Duration(seconds: 11));
+      await tester.pump(const Duration(seconds: 11));
+      expect(room.overlaySuperChats, isEmpty);
+      expect(room.superChats, [message]);
+      expect(find.text('付费留言 ten-seconds'), findsOneWidget);
+      expect(find.text('已结束'), findsNothing);
+
+      room.now = receivedAt.add(const Duration(seconds: 31));
+      await tester.pump(const Duration(seconds: 20));
       room.removeSuperChats();
+      expect(room.superChats, [message]);
+      expect(find.text('已结束'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await room.closeRoom();
+    });
+
+    testWidgets('$site 平台提前到期时浮层立即截止，过期增量只进列表', (tester) async {
+      final room = _Room(siteId: site)..now = DateTime.now();
+      final receivedAt = room.now!;
+      final early = _message('early',
+          endTime: receivedAt.add(const Duration(seconds: 2)));
+      room.receive(early);
+      expect(room.overlaySuperChats.single.expireAt, early.endTime);
+      room.now = early.endTime;
+      await tester.pump(const Duration(seconds: 2));
+      expect(room.overlaySuperChats, isEmpty);
+      expect(room.superChats, [early]);
+      final ended = _message('ended', endTime: receivedAt);
+      room.receive(ended);
+      room.removeSuperChats();
+      expect(room.superChats, [early, ended]);
+      expect(room.overlaySuperChats, isEmpty);
+      await room.closeRoom();
+    });
+
+    testWidgets('$site 第101条淘汰最旧记录，重复ID不重排或重新上浮层', (tester) async {
+      final room = _Room(siteId: site);
+      for (var i = 0; i < 101; i++) {
+        room.receive(_message('$i'));
+      }
+      expect(room.superChats, hasLength(100));
+      expect(room.superChats.first.id, '1');
+      expect(room.superChats.last.id, '100');
+      final retained = room.superChats.first;
+      room.receive(_message('1',
+          text: '重连后的重复记录',
+          endTime: DateTime.now().add(const Duration(minutes: 2))));
+      expect(room.superChats, hasLength(100));
+      expect(identical(room.superChats.first, retained), isTrue);
+      expect(room.overlaySuperChats, isEmpty);
+      await room.closeRoom();
+    });
+
+    testWidgets('$site 淘汰旧ID后实时与HTTP回放不挤列表或重开浮层', (tester) async {
+      final initial = _InitialSite();
+      final room =
+          _Room(source: Site(id: site, name: site, logo: '', liveSite: initial))
+            ..now = DateTime.now();
+      room.detail.value = LiveRoomDetail(
+        roomId: room.roomId,
+        title: '',
+        cover: '',
+        userName: '',
+        userAvatar: '',
+        online: 0,
+        status: true,
+        url: '',
+      );
+      final end = room.now!.add(const Duration(minutes: 5));
+      for (var i = 0; i < 101; i++) {
+        room.receive(_message('$i', endTime: end));
+      }
+      expect(room.superChats, hasLength(100));
+      expect(room.superChats.first.id, '1');
+      expect(room.superChats.last.id, '100');
+      final retained = room.superChats.toList();
+      room.now = room.now!.add(const Duration(seconds: 11));
+      await tester.pump(const Duration(seconds: 11));
+      expect(room.overlaySuperChats, isEmpty);
+
+      room.receive(_message('0', endTime: end));
+      expect(room.superChats, orderedEquals(retained));
+      expect(room.overlaySuperChats, isEmpty);
+      initial.messages = [_message('0', endTime: end)];
+      room.getSuperChatMessage();
+      await tester.pump();
+      expect(initial.requests, 1);
+      expect(room.superChats, orderedEquals(retained));
+      expect(room.overlaySuperChats, isEmpty);
+
+      room.refreshRoom();
+      await room.reloadRoomData();
+      room.getSuperChatMessage();
+      await tester.pump();
+      room.receive(_message('0', endTime: end));
+      expect(initial.requests, 2);
+      expect(room.superChats, orderedEquals(retained));
+      expect(room.overlaySuperChats, isEmpty);
+      await room.resetRoom(room.site, room.roomId);
+      room.receive(_message('0', endTime: end));
+      expect(room.superChats, orderedEquals(retained));
+
+      await room.resetRoom(room.site, 'next-room');
+      final nextRoomMessage = _message('0', endTime: end);
+      room.receive(nextRoomMessage);
+      expect(room.superChats, [nextRoomMessage]);
+      expect(room.overlaySuperChats.single.message, nextRoomMessage);
+      await room.closeRoom();
+      expect(room.superChats, isEmpty);
+      expect(room.overlaySuperChats, isEmpty);
+    });
+
+    testWidgets('$site 同正文的无ID消息不会被误合并', (tester) async {
+      final room = _Room(siteId: site);
+      final end = DateTime.now().add(const Duration(minutes: 2));
+      final first = _message('', text: '同一条正文', endTime: end);
+      final second = _message('', text: '同一条正文', endTime: end);
+      room.receive(first);
+      room.receive(second);
+      expect(room.superChats, [first, second]);
+      expect(room.overlaySuperChats.map((card) => card.message), [first, second]);
+      await room.closeRoom();
+    });
+
+    testWidgets('$site 初始列表与实时来源去重，不重弹且保留原浮层截止时间', (tester) async {
+      final initial = _InitialSite();
+      final room =
+          _Room(source: Site(id: site, name: site, logo: '', liveSite: initial))
+            ..now = DateTime.now();
+      room.detail.value = LiveRoomDetail(
+        roomId: room.roomId,
+        title: '',
+        cover: '',
+        userName: '',
+        userAvatar: '',
+        online: 0,
+        status: true,
+        url: '',
+      );
+      final end = room.now!.add(const Duration(minutes: 2));
+      final realtime = _message('shared-id', endTime: end);
+      room.receive(realtime);
+      final expiry = room.overlaySuperChats.single.expireAt;
+      initial.messages = [_message('shared-id', endTime: end)];
+      room.now = room.now!.add(const Duration(seconds: 5));
+      room.getSuperChatMessage();
+      await tester.pump();
+      expect(room.superChats, [realtime]);
+      expect(room.overlaySuperChats, hasLength(1));
+      expect(room.overlaySuperChats.single.expireAt, expiry);
+      room.now = expiry;
+      await tester.pump(const Duration(seconds: 10));
+      expect(room.overlaySuperChats, isEmpty);
+      room.getSuperChatMessage();
+      await tester.pump();
+      room.receive(_message('shared-id', endTime: end));
+      expect(room.superChats, [realtime]);
+      expect(room.overlaySuperChats, isEmpty);
+      expect(initial.requests, 2);
+      await room.closeRoom();
+    });
+
+    testWidgets('$site 补取仍有效不足1秒的留言按精确endTime展示', (tester) async {
+      final initial = _InitialSite();
+      final room =
+          _Room(source: Site(id: site, name: site, logo: '', liveSite: initial))
+            ..now = DateTime.now();
+      room.detail.value = LiveRoomDetail(
+        roomId: room.roomId,
+        title: '',
+        cover: '',
+        userName: '',
+        userAvatar: '',
+        online: 0,
+        status: true,
+        url: '',
+      );
+      final message = _message('sub-second',
+          endTime: room.now!.add(const Duration(milliseconds: 500)));
+      initial.messages = [message];
+      room.getSuperChatMessage();
+      await tester.pump();
+      expect(room.superChats, [message]);
+      expect(room.overlaySuperChats.single.expireAt, message.endTime);
+      await room.closeRoom();
+    });
+
+    testWidgets('$site 刷新及重连保留，换房与关闭清空且旧回调不能串房', (tester) async {
+      final room = _Room(siteId: site)..now = DateTime.now();
+      final message = _message('retained',
+          endTime: room.now!.add(const Duration(minutes: 2)));
+      room.receive(message);
+      final expiry = room.overlaySuperChats.single.expireAt;
+      room.refreshRoom();
+      await room.reloadRoomData();
+      room.onWSClose('隔离测试断线');
+      room.onWSReady();
+      expect(room.reloads, 2);
+      expect(room.superChats, [message]);
+      expect(room.overlaySuperChats.single.expireAt, expiry);
+      await room.resetRoom(room.site, room.roomId);
+      expect(room.superChats, [message]);
+      room.initDanmau();
+      final oldDanmaku = room.liveDanmaku;
+      await room.resetRoom(room.site, 'another-room');
+      expect(room.superChats, isEmpty);
+      expect(room.overlaySuperChats, isEmpty);
+      oldDanmaku.onMessage!.call(LiveMessage(
+        type: LiveMessageType.superChat,
+        data: message,
+        userName: message.userName,
+        message: message.message,
+        color: LiveMessageColor.white,
+      ));
+      expect(room.superChats, isEmpty);
+      room.receive(_message('new-room'));
+      await room.closeRoom();
+      expect(room.superChats, isEmpty);
+      expect(room.overlaySuperChats, isEmpty);
+      room.receive(message);
+      expect(room.superChats, isEmpty);
+    });
+  }
+
+  for (final site in ['bilibili', 'huya', 'douyin']) {
+    testWidgets('$site 的WSReady不新增斗鱼队列补取行为', (tester) async {
+      final initial = _InitialSite();
+      final room = _Room(
+          source: Site(id: site, name: site, logo: '', liveSite: initial));
+      room.detail.value = LiveRoomDetail(
+        roomId: room.roomId,
+        title: '',
+        cover: '',
+        userName: '',
+        userAvatar: '',
+        online: 0,
+        status: true,
+        url: '',
+      );
+      room.onWSReady();
+      await tester.pump();
+      expect(initial.requests, 0);
       expect(room.superChats, isEmpty);
       await room.closeRoom();
     });

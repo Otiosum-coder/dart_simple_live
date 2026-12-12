@@ -1135,7 +1135,10 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     );
     if (sc == null) return;
     // 完成来源校验、正文校验和建卡后再占用 ID，避免无效消息挡住后续有效报文。
-    if (id.isNotEmpty && !_rememberVoiceId(id)) return;
+    if (id.isNotEmpty &&
+        !_rememberVoiceId(id, hasText: sc.message != "（语音弹幕）")) {
+      return;
+    }
     onMessage?.call(
       LiveMessage(
         type: LiveMessageType.superChat,

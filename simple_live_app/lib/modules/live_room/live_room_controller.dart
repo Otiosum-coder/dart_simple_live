@@ -39,10 +39,12 @@ import 'package:simple_live_core/simple_live_core.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+const _douyuVoicePlaceholderText = "（语音弹幕）";
+
 /// 画面内 SC 卡片的展示状态
 ///
 /// 关键：**显示到什么时候记在数据层**（[expireAt]），UI 只负责渲染 ——
-/// 这样切全屏、转屏、布局重建都不会把 15 秒重新计时。
+/// 这样切全屏、转屏、布局重建都不会把 10 秒重新计时。
 class OverlaySuperChat {
   final LiveSuperChatMessage message;
   final DateTime expireAt;
@@ -112,9 +114,22 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   var liveStatus = false.obs;
   RxList<LiveSuperChatMessage> superChats = RxList<LiveSuperChatMessage>();
 
-  /// 斗鱼 SC 仅保留在当前房间会话的内存中。
+  /// 会话已见 ID 独立于展示窗口，避免被淘汰的留言在刷新或重连后重弹。
+  /// 仅存 ID，不落盘；同房刷新保留，换房和关闭时清空。
+  final Set<String> _seenSuperChatIds = {};
+
+  /// 已接入 SC 的平台仅在当前房间会话内保留最近 100 条，不落盘。
   static const int superChatHistoryLimit = 100;
-  bool get _retainSuperChatHistory => site.id == Constant.kDouyu;
+  bool get _retainSuperChatHistory =>
+      site.id == Constant.kBiliBili ||
+      site.id == Constant.kDouyu ||
+      site.id == Constant.kHuya;
+
+  /// 当前队列的连接后补取仅适用于斗鱼，与列表保留策略独立。
+  bool get _reloadSuperChatQueueOnReady => site.id == Constant.kDouyu;
+
+  @visibleForTesting
+  DateTime get superChatNow => DateTime.now();
   bool get _hasExpiringSuperChats =>
       !_retainSuperChatHistory && superChats.isNotEmpty;
 
@@ -439,6 +454,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
                     e.imageUrl!.trim(),
                     scale: e.imageScale ?? 1,
                     ratio: e.imageRatio ?? 1,
+                    fallbackText: e.fallbackText,
                   )
                 : DanmakuContentPart.text(e.text ?? ""),
           )
@@ -474,7 +490,6 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   /// 进入/退出全屏（含系统 F11/ESC）时收起全屏输入框，避免输入框残留/焦点错乱
   @override
   void onFullScreenStateReset() {
-                    fallbackText: e.fallbackText,
     showDanmakuInput.value = false;
   }
 
@@ -992,7 +1007,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void onWSReady() {
     addSysMsg("弹幕服务器连接正常");
     // 斗鱼的当前队列可补上连接前或断线时仍在展示的高能留言。
-    if (_retainSuperChatHistory) getSuperChatMessage();
+    if (_reloadSuperChatQueueOnReady) getSuperChatMessage();
   }
 
   int _roomLoadGeneration = 0;
@@ -1610,14 +1625,46 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
   }
 
-  /// 斗鱼列表允许已到期的房间增量，浮层仍单独按 endTime 判断。
+  /// 列表允许已到期的房间增量，浮层仍单独按 endTime 判断。
   bool _addSuperChat(LiveSuperChatMessage sc) {
     if (isClosed || _roomClosing) return false;
-    if (!_retainSuperChatHistory && !sc.endTime.isAfter(DateTime.now())) {
+    if (!_retainSuperChatHistory && !sc.endTime.isAfter(superChatNow)) {
       return false;
     }
     removeSuperChats();
-    if (sc.id.isNotEmpty && superChats.any((e) => e.id == sc.id)) return false;
+    if (sc.id.isNotEmpty) {
+      final existingIndex = superChats.indexWhere((item) => item.id == sc.id);
+      if (existingIndex >= 0) {
+        final existing = superChats[existingIndex];
+        if (site.id == "douyu" &&
+            existing.message == _douyuVoicePlaceholderText &&
+            sc.message.trim().isNotEmpty &&
+            sc.message != _douyuVoicePlaceholderText) {
+          final upgraded = LiveSuperChatMessage(
+            id: sc.id,
+            userName: sc.userName,
+            face: sc.face,
+            message: sc.message,
+            price: sc.price,
+            priceLabel: sc.priceLabel,
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+            backgroundColor: sc.backgroundColor,
+            backgroundBottomColor: sc.backgroundBottomColor,
+          );
+          superChats[existingIndex] = upgraded;
+          final overlayIndex =
+              overlaySuperChats.indexWhere((item) => item.message.id == sc.id);
+          if (overlayIndex >= 0) {
+            final overlay = overlaySuperChats[overlayIndex];
+            overlaySuperChats[overlayIndex] =
+                OverlaySuperChat(upgraded, overlay.expireAt);
+          }
+        }
+        return false;
+      }
+      if (!_seenSuperChatIds.add(sc.id)) return false;
+    }
     superChats.add(sc);
     if (_retainSuperChatHistory) {
       if (superChats.length > superChatHistoryLimit) {
@@ -1634,7 +1681,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (overlaySuperChats.any((e) => e.message == sc)) {
       return;
     }
-    final now = DateTime.now();
+    final now = superChatNow;
     final seconds = maxSeconds ?? overlaySuperChatSeconds;
     if (seconds <= 0 || !sc.endTime.isAfter(now)) {
       return;
@@ -1647,13 +1694,13 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _startOverlayScTimer();
   }
 
-  /// 浮层和其他平台列表按时过期，斗鱼临时记录不维持清理定时器。
+  /// 浮层按时过期，已接入 SC 平台的临时记录不维持清理定时器。
   void _startOverlayScTimer() {
     if (_overlayScTimer != null) {
       return;
     }
     _overlayScTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      var now = DateTime.now();
+      final now = superChatNow;
       overlaySuperChats.removeWhere((e) => !e.expireAt.isAfter(now));
       removeSuperChats();
       if (overlaySuperChats.isEmpty && !_hasExpiringSuperChats) {
@@ -1692,18 +1739,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
           .getSuperChatMessage(roomId: requestedRoomId);
       if (isClosed || _roomClosing || generation != _roomLoadGeneration) return;
       // 当前队列与实时消息合并去重；有效卡片只按剩余时间展示浮层。
-      var now = DateTime.now().millisecondsSinceEpoch;
       for (var item in sc) {
-        if (!_addSuperChat(item)) continue;
-        var remain = (item.endTime.millisecondsSinceEpoch - now) ~/ 1000;
-        if (remain > 0) {
-          addOverlaySuperChat(
-            item,
-            maxSeconds: remain < overlaySuperChatSeconds
-                ? remain
-                : overlaySuperChatSeconds,
-          );
-        }
+        if (_addSuperChat(item)) addOverlaySuperChat(item);
       }
     } catch (e) {
       if (isClosed || generation != _roomLoadGeneration) return;
@@ -1726,11 +1763,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     }
   }
 
-  /// 斗鱼记录到期后留在本次房间的列表中，由卡片显示「已结束」。
-  /// 其他平台维持按 endTime 移除的既有行为。
+  /// 已接入 SC 平台的记录到期后留在本次房间列表，由卡片显示「已结束」。
   void removeSuperChats() {
     if (_retainSuperChatHistory) return;
-    final now = DateTime.now();
+    final now = superChatNow;
     if (superChats.any((sc) => !sc.endTime.isAfter(now))) {
       superChats.removeWhere((sc) => !sc.endTime.isAfter(now));
     }
@@ -2235,6 +2271,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     liveDanmaku.stop();
     _chatBuffer.clear();
     _pendingSends.clear();
+    _seenSuperChatIds.clear();
     superChats.clear();
     clearOverlaySuperChats();
     danmakuController?.clear();

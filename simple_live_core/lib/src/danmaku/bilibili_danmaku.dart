@@ -874,6 +874,7 @@ class BiliBiliDanmaku implements LiveDanmaku {
         }
 
         LiveSuperChatMessage sc = LiveSuperChatMessage(
+          id: obj["data"]["id"]?.toString().trim() ?? "",
           backgroundBottomColor:
               obj["data"]["background_bottom_color"].toString(),
           backgroundColor: obj["data"]["background_color"].toString(),

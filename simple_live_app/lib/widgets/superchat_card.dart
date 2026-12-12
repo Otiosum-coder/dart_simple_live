@@ -31,7 +31,7 @@ class _SuperChatCardState extends State<SuperChatCard>
 
   int countdown = 0;
 
-  /// 倒计时结束（斗鱼的付费留言会保留在列表里，只把倒计时换成「已结束」）
+  /// 倒计时结束（留言保留在当前房间列表，只把倒计时换成「已结束」）
   bool expired = false;
 
   @override

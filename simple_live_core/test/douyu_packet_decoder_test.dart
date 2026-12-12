@@ -163,11 +163,34 @@ void main() {
       expect(_ids(messages), ['shared', 'next']);
     });
 
-    test('前面的串房、全量和非展示消息不会截断后面的合法 SC', () {
+    test('官方表情chatmsg缺少dms仍显示，但字段不完整的包仍过滤', () {
+      final emojiChat = _packet(danmaku, {
+        'type': 'chatmsg',
+        'col': '0',
+        'uid': 'official-app-user',
+        'nn': '官方App观众',
+        'txt': '[弱鸡草帽]',
+      });
+      final malformedChat = _packet(danmaku, {
+        'type': 'chatmsg',
+        'dms': '1',
+        'txt': 'missing user identity',
+      });
+      danmaku.decodeMessage([...malformedChat, ...emojiChat]);
+      expect(messages, hasLength(1));
+      expect(messages.single.userName, '官方App观众');
+      expect(messages.single.message, '[弱鸡草帽]');
+      expect(
+        messages.single.spans?.single.imageUrl,
+        'https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/'
+        '201911221109575621888683598.png?i=2582ceb2f358439c57dd0115cecf4cb582',
+      );
+    });
+
+    test('前面的串房和全量队列不会截断后面的合法 SC', () {
       danmaku.decodeMessage([
         ..._comm(danmaku, 'same', roomId: '999'),
         ..._voice(danmaku, 'snapshot', mtype: 1),
-        ..._packet(danmaku, {'type': 'chatmsg', 'txt': 'no-dms'}),
         ..._comm(danmaku, 'same'),
       ]);
       expect(_ids(messages), ['same']);

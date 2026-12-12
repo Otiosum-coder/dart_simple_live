@@ -1004,6 +1004,7 @@ class BiliBiliSite implements LiveSite {
     List<LiveSuperChatMessage> ls = [];
     for (var item in result["data"]?["list"] ?? []) {
       var message = LiveSuperChatMessage(
+        id: item["id"]?.toString().trim() ?? "",
         backgroundBottomColor: item["background_bottom_color"].toString(),
         backgroundColor: item["background_color"].toString(),
         endTime: DateTime.fromMillisecondsSinceEpoch(item["end_time"] * 1000),

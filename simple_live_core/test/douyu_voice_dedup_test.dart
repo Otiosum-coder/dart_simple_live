@@ -247,6 +247,25 @@ void main() {
       );
     });
 
+    test('语音占位收到同 ID 真实正文后升级，后续消息仍去重', () {
+      _voice(danmaku, 'late-transcript', text: null);
+      expect(messages, hasLength(1));
+      expect(
+        (messages.single.data as LiveSuperChatMessage).message,
+        '（语音弹幕）',
+      );
+
+      _comm(danmaku, 'late-transcript', text: '真实语音识别正文');
+      expect(messages, hasLength(2));
+      final upgraded = messages.last.data as LiveSuperChatMessage;
+      expect(upgraded.id, 'late-transcript');
+      expect(upgraded.message, '真实语音识别正文');
+
+      _voice(danmaku, 'late-transcript', text: '另一份重复正文');
+      _comm(danmaku, 'late-transcript', text: '另一份重复正文');
+      expect(messages, hasLength(2));
+    });
+
     test('串房、非高能广播、全量和移除消息均不抢占 ID', () {
       _comm(danmaku, 'other-room', roomId: '999');
       _comm(danmaku, 'other-type', btype: 'other');
