@@ -40,25 +40,102 @@ class BiliBiliSite implements LiveSite {
   String buvid3 = "";
   String buvid4 = "";
   String accessId = "";
-  Future<Map<String, String>> getHeader() async {
-    if (buvid3.isEmpty) {
-      var buvidInfo = await getBuvid();
-      buvid3 = buvidInfo["b_3"] ?? "";
-      buvid4 = buvidInfo["b_4"] ?? "";
+  static String _cookieValue(String value, String key) {
+    for (final part in value.split(';')) {
+      final separator = part.indexOf('=');
+      if (separator > 0 && part.substring(0, separator).trim() == key) {
+        return part.substring(separator + 1).trim();
+      }
     }
-    return cookie.isEmpty
-        ? {
-            "user-agent": kDefaultUserAgent,
-            "referer": kDefaultReferer,
-            "cookie": 'buvid3=$buvid3;buvid4=$buvid4;',
-          }
-        : {
-            "cookie": cookie.contains("buvid3")
-                ? cookie
-                : "$cookie;buvid3=$buvid3;buvid4=$buvid4;",
-            "user-agent": kDefaultUserAgent,
-            "referer": kDefaultReferer,
-          };
+    return '';
+  }
+
+  /// Cookie 携带的 UID 不依赖获取昵称的异步请求。
+  static int uidFromCookie(String value) {
+    final uid = int.tryParse(_cookieValue(value, 'DedeUserID')) ?? 0;
+    return uid > 0 ? uid : 0;
+  }
+
+  Future<Map<String, String>> getHeader() => _getHeaderForCookie(cookie);
+
+  Future<Map<String, String>> _getHeaderForCookie(String cookieSnapshot) async {
+    var device3 = _cookieValue(cookieSnapshot, 'buvid3');
+    var device4 = _cookieValue(cookieSnapshot, 'buvid4');
+    if (device3.isEmpty) {
+      if (buvid3.isEmpty) {
+        final device = await getBuvid();
+        buvid3 = device['b_3']?.toString() ?? '';
+        buvid4 = device['b_4']?.toString() ?? '';
+      }
+      device3 = buvid3;
+      device4 = device4.isEmpty ? buvid4 : device4;
+    }
+    final parts = <String>[
+      ...cookieSnapshot.split(';').map((part) => part.trim()).where(
+            (part) => part.isNotEmpty,
+          ),
+      if (_cookieValue(cookieSnapshot, 'buvid3').isEmpty) 'buvid3=$device3',
+      if (_cookieValue(cookieSnapshot, 'buvid4').isEmpty) 'buvid4=$device4',
+    ];
+    return {
+      'user-agent': kDefaultUserAgent,
+      'referer': kDefaultReferer,
+      'cookie': '${parts.join(';')};',
+    };
+  }
+
+  /// 每次入房/重连从同一份 Cookie 生成 HTTP 令牌与 WebSocket 身份。
+  Future<BiliBiliDanmakuArgs> getDanmakuArgs({required String roomId}) async {
+    const infoUrl =
+        'https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo';
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final cookieSnapshot = cookie;
+      final headers = await _getHeaderForCookie(cookieSnapshot);
+      var uid = uidFromCookie(cookieSnapshot);
+      if (uid == 0 && _cookieValue(cookieSnapshot, 'SESSDATA').isNotEmpty) {
+        final account = await HttpClient.instance.getJson(
+          'https://api.bilibili.com/x/web-interface/nav',
+          header: headers,
+        );
+        if (cookie != cookieSnapshot) continue;
+        final data = account is Map ? account['data'] : null;
+        uid = data is Map ? int.tryParse('${data['mid'] ?? ''}') ?? 0 : 0;
+        if (account is! Map || account['code'] != 0 || uid <= 0 ||
+            data['isLogin'] == false) {
+          throw FormatException('无法确认哔哩哔哩弹幕账号，请在账号管理重试');
+        }
+      }
+      final query = await getWbiSign('$infoUrl?id=$roomId');
+      final result = await HttpClient.instance.getJson(
+        infoUrl,
+        queryParameters: query,
+        header: headers,
+      );
+      // 切换账号期间有限重取，禁止混用新 UID 与旧账号的令牌。
+      if (cookie != cookieSnapshot) continue;
+      final data = result is Map ? result['data'] : null;
+      final token = data is Map ? data['token'] : null;
+      if (result is! Map || result['code'] != 0 ||
+          token is! String || token.trim().isEmpty || token == 'null') {
+        throw FormatException('获取哔哩哔哩弹幕令牌失败，请稍后重试');
+      }
+      final hosts = data['host_list'];
+      final serverHosts = hosts is List
+          ? hosts.whereType<Map>().map((host) => host['host'])
+              .whereType<String>().where((host) => host.trim().isNotEmpty)
+          : const <String>[];
+      return BiliBiliDanmakuArgs(
+        roomId: int.tryParse(roomId) ?? 0,
+        uid: uid,
+        token: token,
+        serverHost: serverHosts.isEmpty
+            ? 'broadcastlv.chat.bilibili.com' : serverHosts.first,
+        buvid: _cookieValue(headers['cookie'] ?? '', 'buvid3'),
+        cookie: headers['cookie'] ?? '',
+        refresh: () => getDanmakuArgs(roomId: roomId),
+      );
+    }
+    throw FormatException('哔哩哔哩账号已切换，请重新连接弹幕');
   }
 
   /// 分类封面图：补全协议、强制 https（Android 默认禁止 cleartext HTTP，
@@ -371,21 +448,8 @@ class BiliBiliSite implements LiveSite {
     }
     var realRoomId = roomInfo["room_info"]["room_id"].toString();
 
-    const danmuInfoBaseUrl =
-        "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo";
-    var danmuInfoUrl = "$danmuInfoBaseUrl?id=$realRoomId";
-    var queryParams = await getWbiSign(danmuInfoUrl);
-    var roomDanmakuResult = await HttpClient.instance.getJson(
-      danmuInfoBaseUrl,
-      queryParameters: queryParams,
-      header: await getHeader(),
-    );
+    final danmakuArgs = await getDanmakuArgs(roomId: realRoomId);
     CoreLog.d("B站加载耗时：getDanmuInfo=${sw.elapsedMilliseconds}ms");
-    List<String> serverHosts = (roomDanmakuResult["data"]["host_list"] as List)
-        .map<String>((e) => e["host"].toString())
-        .toList();
-
-    //var buvid = await getBuvid();
     // 从 roomInfo 中提取 live_start_time（秒级时间戳）
     String? liveStartTime = LiveDuration.parse(
       roomInfo["room_info"]["live_start_time"],
@@ -430,16 +494,7 @@ class BiliBiliSite implements LiveSite {
       url: "https://live.bilibili.com/$roomId",
       introduction: roomInfo["room_info"]["description"].toString(),
       notice: "",
-      danmakuData: BiliBiliDanmakuArgs(
-        roomId: int.tryParse(realRoomId) ?? 0,
-        uid: userId,
-        token: roomDanmakuResult["data"]["token"].toString(),
-        serverHost: serverHosts.isNotEmpty
-            ? serverHosts.first
-            : "broadcastlv.chat.bilibili.com",
-        buvid: buvid3,
-        cookie: cookie,
-      ),
+      danmakuData: danmakuArgs,
       showTime: isLive ? liveStartTime : null,
       lastLiveTime: lastLiveTime,
     );
@@ -975,10 +1030,10 @@ class BiliBiliSite implements LiveSite {
   /// ```
   Future<Map> getBuvid() async {
     try {
-      if (cookie.contains("buvid3")) {
+      if (_cookieValue(cookie, 'buvid3').isNotEmpty) {
         return {
-          "b_3": RegExp(r"buvid3=(.*?);").firstMatch(cookie)?.group(1) ?? "",
-          "b_4": RegExp(r"buvid4=(.*?);").firstMatch(cookie)?.group(1) ?? "",
+          'b_3': _cookieValue(cookie, 'buvid3'),
+          'b_4': _cookieValue(cookie, 'buvid4'),
         };
       }
 

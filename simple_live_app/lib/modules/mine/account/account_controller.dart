@@ -14,12 +14,20 @@ import 'package:simple_live_app/services/douyu_account_service.dart';
 import 'package:simple_live_app/services/huya_account_service.dart';
 
 class AccountController extends GetxController {
+  @override
+  void onReady() {
+    super.onReady();
+    BiliBiliAccountService.instance.loadUserInfo(notify: false);
+  }
+
   /// 已登录平台点击后的操作面板：复制 Cookie / 重新登录 / 退出登录
   void showAccountActions({
     required String siteName,
     required String cookie,
     required VoidCallback onRelogin,
     required VoidCallback onLogout,
+    Widget? status,
+    VoidCallback? onRefresh,
   }) {
     var value = cookie.trim();
     Utils.showBottomSheet(
@@ -27,13 +35,19 @@ class AccountController extends GetxController {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (status != null) status,
+          if (onRefresh != null)
+            ListTile(
+              leading: const Icon(Icons.refresh),
+              title: const Text('重新验证登录状态'),
+              subtitle: const Text('网络异常可重试，登录失效请重新登录'),
+              onTap: onRefresh,
+            ),
           ListTile(
             leading: const Icon(Icons.copy_all),
             title: const Text("复制 Cookie"),
             subtitle: Text(
-              value.isEmpty
-                  ? "本机没有保存 Cookie"
-                  : "复制后在另一台设备的「Cookie登录」里粘贴",
+              value.isEmpty ? "本机没有保存 Cookie" : "复制后在另一台设备的「Cookie登录」里粘贴",
             ),
             enabled: value.isNotEmpty,
             trailing: const Icon(Icons.chevron_right),
@@ -70,14 +84,23 @@ class AccountController extends GetxController {
     );
   }
 
-  void bilibiliTap() async {
-    if (BiliBiliAccountService.instance.logined.value) {
+  void bilibiliTap() {
+    final service = BiliBiliAccountService.instance;
+    if (service.cookie.isNotEmpty) {
+      service.loadUserInfo(notify: false);
       showAccountActions(
         siteName: "哔哩哔哩账号",
-        cookie: BiliBiliAccountService.instance.cookie,
+        cookie: service.cookie,
+        status: Obx(() => ListTile(
+              leading: const Icon(Icons.account_circle_outlined),
+              title: Text(service.statusText),
+            )),
+        onRefresh: () {
+          service.loadUserInfo(notify: false);
+        },
         onRelogin: bilibiliLogin,
         onLogout: () {
-          BiliBiliAccountService.instance.logout();
+          service.logout();
           SmartDialog.showToast("已退出哔哩哔哩账号");
         },
       );

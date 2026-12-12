@@ -66,6 +66,7 @@ class _FakeSink implements WebSocketSink {
   int closes = 0;
   bool failAdd = false;
   bool failClose = false;
+  Completer<void>? closeGate;
   @override
   void add(dynamic data) {
     if (failAdd) throw StateError('send failed');
@@ -77,7 +78,7 @@ class _FakeSink implements WebSocketSink {
     closes++;
     return failClose
         ? Future<void>.error(StateError('close failed'))
-        : Future<void>.value();
+        : closeGate?.future ?? Future<void>.value();
   }
 
   @override
@@ -95,10 +96,6 @@ class _FakeSink implements WebSocketSink {
 class _FakeChannel implements IOWebSocketChannel {
   _FakeChannel() {
     incoming.onListen = () => listens++;
-    incoming.onCancel = () {
-      cancels++;
-      if (failCancel) return Future<void>.error(StateError('cancel failed'));
-    };
   }
   final handshake = Completer<void>();
   final incoming = StreamController<dynamic>(sync: true);
@@ -108,11 +105,48 @@ class _FakeChannel implements IOWebSocketChannel {
   int listens = 0;
   int cancels = 0;
   bool failCancel = false;
+  bool throwCancel = false;
+  Completer<void>? cancelGate;
 
   @override
   Future<void> get ready => handshake.future;
   @override
-  Stream<dynamic> get stream => incoming.stream;
+  Stream<dynamic> get stream => _FakeStream(incoming.stream, this);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeStream extends Stream<dynamic> {
+  _FakeStream(this.inner, this.channel);
+  final Stream<dynamic> inner;
+  final _FakeChannel channel;
+
+  @override
+  StreamSubscription<dynamic> listen(
+    void Function(dynamic)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _FakeSubscription(
+    inner.listen(onData, onError: onError, onDone: onDone, cancelOnError: cancelOnError),
+    channel,
+  );
+}
+
+class _FakeSubscription implements StreamSubscription<dynamic> {
+  _FakeSubscription(this.inner, this.channel);
+  final StreamSubscription<dynamic> inner;
+  final _FakeChannel channel;
+
+  @override
+  Future<void> cancel() {
+    channel.cancels++;
+    if (channel.throwCancel) throw StateError('cancel failed synchronously');
+    if (channel.failCancel) return Future<void>.error(StateError('cancel failed'));
+    final gate = channel.cancelGate;
+    return gate == null ? inner.cancel() : gate.future.then((_) => inner.cancel());
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -174,7 +208,17 @@ class _Fixture {
       timers.run(() => socket.connect(retry: retry));
 
   Future<void> dispose() async {
-    socket.close();
+    for (final channel in channels) {
+      channel.failCancel = false;
+      channel.throwCancel = false;
+      final cancel = channel.cancelGate;
+      if (cancel != null && !cancel.isCompleted) cancel.complete();
+      final close = channel.fakeSink.closeGate;
+      if (close != null && !close.isCompleted) close.complete();
+      channel.fakeSink.closeGate = null;
+      channel.fakeSink.failClose = false;
+    }
+    await socket.closeAndWait();
     for (final channel in channels) {
       if (!channel.handshake.isCompleted) channel.handshake.complete();
       await channel.incoming.close();
@@ -185,7 +229,7 @@ class _Fixture {
 }
 
 Future<void> _pump() async {
-  for (var i = 0; i < 8; i++) {
+  for (var i = 0; i < 24; i++) {
     await Future<void>.value();
   }
 }
@@ -197,6 +241,128 @@ void main() {
     CoreLog.enableLog = false;
   });
   tearDown(() => CoreLog.enableLog = previousLogging);
+
+  test('closeAndWait waits for cancel and close without waiting for ready', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.connect();
+    final channel = f.channels.single;
+    final cancel = channel.cancelGate = Completer<void>();
+    final close = channel.fakeSink.closeGate = Completer<void>();
+    var completed = false;
+    final first = f.socket.closeAndWait().then((_) => completed = true);
+    final second = f.socket.closeAndWait();
+    await _pump();
+    expect(completed, isFalse);
+    expect(channel.cancels, 1);
+    expect(channel.fakeSink.closes, 1);
+    expect(channel.handshake.isCompleted, isFalse);
+    close.complete();
+    await _pump();
+    expect(completed, isFalse);
+    cancel.complete();
+    await Future.wait([first, second]);
+    await f.socket.closeAndWait();
+    expect(channel.cancels, 1);
+    expect(channel.fakeSink.closes, 1);
+    expect(f.timers.active, isEmpty);
+  });
+
+  test('closeAndWait retries only failed close after cancel succeeds', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.connect();
+    final channel = f.channels.single;
+    channel.fakeSink.failClose = true;
+    await expectLater(f.socket.closeAndWait(), throwsStateError);
+    channel.fakeSink.failClose = false;
+    await f.socket.closeAndWait();
+    await f.socket.closeAndWait();
+    expect(channel.cancels, 1);
+    expect(channel.fakeSink.closes, 2);
+  });
+
+  test('closeAndWait retries synchronous cancel failure without reclosing sink', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.connect();
+    final channel = f.channels.single;
+    channel.throwCancel = true;
+    await expectLater(f.socket.closeAndWait(), throwsStateError);
+    channel.throwCancel = false;
+    await f.socket.closeAndWait();
+    expect(channel.cancels, 2);
+    expect(channel.fakeSink.closes, 1);
+  });
+
+  test('closeAndWait waits for every step before reporting a failure', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.connect();
+    final channel = f.channels.single;
+    channel.failCancel = true;
+    final close = channel.fakeSink.closeGate = Completer<void>();
+    var failed = false;
+    final closing = f.socket.closeAndWait().then<void>(
+      (_) => fail('cancel must fail'),
+      onError: (Object error) {
+        expect(error, isStateError);
+        failed = true;
+      },
+    );
+    await _pump();
+    expect(failed, isFalse);
+    close.complete();
+    await closing;
+    expect(failed, isTrue);
+    channel.failCancel = false;
+    await f.socket.closeAndWait();
+    expect(channel.cancels, 2);
+    expect(channel.fakeSink.closes, 1);
+  });
+
+  test('closeAndWait retains failed transport detached by a new connect', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.connect();
+    final old = f.channels.single;
+    final close = old.fakeSink.closeGate = Completer<void>();
+    f.connect();
+    final current = f.channels.last;
+    final closing = expectLater(f.socket.closeAndWait(), throwsStateError);
+    close.completeError(StateError('detached close failed'));
+    await closing;
+    old.fakeSink.closeGate = null;
+    await f.socket.closeAndWait();
+    expect(old.cancels, 1);
+    expect(old.fakeSink.closes, 2);
+    expect(current.cancels, 1);
+    expect(current.fakeSink.closes, 1);
+    old.handshake.complete();
+    current.handshake.complete();
+    await _pump();
+    expect(f.readyCalls, 0);
+    expect(f.timers.active, isEmpty);
+  });
+
+  test('old awaited close completion cannot stop a new connection', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.connect();
+    final old = f.channels.single;
+    final close = old.fakeSink.closeGate = Completer<void>();
+    final closing = f.socket.closeAndWait();
+    f.connect();
+    final current = f.channels.last;
+    current.handshake.complete();
+    await _pump();
+    close.complete();
+    await closing;
+    expect(identical(f.socket.webSocket, current), isTrue);
+    expect(f.socket.status, SocketStatus.connected);
+    expect(current.fakeSink.closes, 0);
+    expect(f.readyCalls, 1);
+  });
 
   for (final succeeds in [true, false]) {
     final outcome = succeeds ? 'success' : 'error';

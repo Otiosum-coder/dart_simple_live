@@ -20,6 +20,7 @@ class BiliBiliDanmakuArgs {
   final String serverHost;
   final int uid;
   final String cookie;
+  final Future<BiliBiliDanmakuArgs> Function()? refresh;
   BiliBiliDanmakuArgs({
     required this.roomId,
     required this.token,
@@ -27,21 +28,34 @@ class BiliBiliDanmakuArgs {
     required this.buvid,
     required this.uid,
     required this.cookie,
+    this.refresh,
   });
   @override
   String toString() {
     return json.encode({
       "roomId": roomId,
-      "token": token,
+      "hasToken": token.isNotEmpty,
       "serverHost": serverHost,
-      "buvid": buvid,
+      "hasBuvid": buvid.isNotEmpty,
       "uid": uid,
-      "cookie": cookie,
+      "hasCookie": cookie.isNotEmpty,
     });
   }
 }
 
 class BiliBiliDanmaku implements LiveDanmaku {
+  BiliBiliDanmaku({
+    WebSocketChannelFactory? channelFactory,
+    this.authenticationTimeout = const Duration(seconds: 10),
+    this.refreshTimeout = const Duration(seconds: 10),
+    this.reconnectDelay = const Duration(seconds: 5),
+  }) : _channelFactory = channelFactory;
+
+  final WebSocketChannelFactory? _channelFactory;
+  final Duration authenticationTimeout;
+  final Duration refreshTimeout;
+  final Duration reconnectDelay;
+
   @override
   int heartbeatTime = 60 * 1000;
 
@@ -52,10 +66,18 @@ class BiliBiliDanmaku implements LiveDanmaku {
   @override
   Function()? onReady;
 
-  //String serverUrl = "wss://broadcastlv.chat.bilibili.com/sub";
-
   WebScoketUtils? webScoketUtils;
+  final _closingSockets = WebSocketCloseGroup();
   late BiliBiliDanmakuArgs danmakuArgs;
+  static const int _maxReconnectAttempts = 5;
+  int _generation = 0;
+  int _reconnectAttempts = 0;
+  bool _stopped = true;
+  bool _awaitingAuthentication = false;
+  bool _authenticated = false;
+  Timer? _authenticationTimer;
+  Timer? _reconnectTimer;
+  Future<BiliBiliDanmakuArgs> Function()? _refreshArgs;
 
   /// 房间专属表情：触发关键词（形如 "[妙]"）→ 图片地址
   ///
@@ -70,43 +92,105 @@ class BiliBiliDanmaku implements LiveDanmaku {
   Set<String> _roomEmojiUrls = <String>{};
   @override
   Future start(dynamic args) async {
-    danmakuArgs = args as BiliBiliDanmakuArgs;
-    // 重连/刷新时会再次调用 start()：必须先关闭旧连接，
-    // 否则旧 socket 仍在接收消息 → 聊天列表和滚动弹幕都会重复出现
-    webScoketUtils?.close();
-    webScoketUtils = WebScoketUtils(
+    final currentArgs = args as BiliBiliDanmakuArgs;
+    _clearConnection();
+    _stopped = false;
+    _reconnectAttempts = 0;
+    danmakuArgs = currentArgs;
+    _refreshArgs = currentArgs.refresh;
+    _roomEmojiMap = const {};
+    _roomEmojiUrls = <String>{};
+    _connect(_generation, currentArgs);
+  }
+
+  bool _isCurrent(int generation) =>
+      !_stopped && generation == _generation;
+
+  void _clearConnection() {
+    // 先撤销代次，再关闭旧 wrapper，避免关闭回调和迟到认证影响新连接。
+    _generation++;
+    _awaitingAuthentication = false;
+    _authenticated = false;
+    _authenticationTimer?.cancel();
+    _authenticationTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    final socket = webScoketUtils;
+    webScoketUtils = null;
+    _closingSockets.close(socket);
+  }
+
+  void _connect(int generation, BiliBiliDanmakuArgs args) {
+    if (!_isCurrent(generation)) return;
+    final socket = WebScoketUtils(
       url: "wss://${args.serverHost}/sub",
       heartBeatTime: heartbeatTime,
-      headers: args.cookie.isEmpty
-          ? null
-          : {
-              "cookie": args.cookie,
-            },
-      onMessage: (e) {
-        decodeMessage(e);
+      channelFactory: _channelFactory,
+      headers: args.cookie.isEmpty ? null : {"cookie": args.cookie},
+      onMessage: (data) {
+        if (_isCurrent(generation) && data is List<int>) {
+          _decodeMessage(data, generation: generation);
+        }
       },
       onReady: () {
-        onReady?.call();
-        joinRoom(danmakuArgs);
+        if (!_isCurrent(generation)) return;
+        _awaitingAuthentication = true;
+        _authenticationTimer = Timer(authenticationTimeout, () {
+          _failAttempt(generation, "B站弹幕认证超时");
+        });
+        joinRoom(args);
       },
       onHeartBeat: () {
-        heartbeat();
+        if (_isCurrent(generation) && _authenticated) heartbeat();
       },
-      onReconnect: () {
-        onClose?.call("与服务器断开连接，正在尝试重连");
-      },
-      onClose: (e) {
-        onClose?.call("服务器连接失败$e");
-      },
+      onReconnect: () => _failAttempt(generation, "与服务器断开连接"),
+      onClose: (_) => _failAttempt(generation, "服务器连接失败"),
     );
+    // 参数必须在每次重连前重新获取，不能让 wrapper 复用旧凭据自行重试。
+    socket.maxReconnectTime = 0;
+    webScoketUtils = socket;
     CoreLog.d(
       "B站弹幕：host=${args.serverHost} roomId=${args.roomId} uid=${args.uid} "
       "token=${args.token.isEmpty ? "空" : "有"} buvid=${args.buvid.isEmpty ? "空" : "有"} "
       "cookie=${args.cookie.isEmpty ? "无" : "有"}",
     );
-    // 房间表情表是异步拉的，晚到一点点不影响：先连弹幕，拿到后新消息就能用
-    unawaited(_loadRoomEmoticons(danmakuArgs));
-    webScoketUtils?.connect();
+    unawaited(loadRoomEmoticons(args));
+    socket.connect();
+  }
+
+  void _failAttempt(int generation, String reason) {
+    if (!_isCurrent(generation)) return;
+    _clearConnection();
+    CoreLog.d(reason);
+    if (_reconnectAttempts >= _maxReconnectAttempts) {
+      _stopped = true;
+      onClose?.call("$reason，重连超过最大次数，与服务器断开连接");
+      return;
+    }
+    _reconnectAttempts++;
+    final nextGeneration = _generation;
+    _reconnectTimer = Timer(reconnectDelay, () {
+      if (!_isCurrent(nextGeneration)) return;
+      _reconnectTimer = null;
+      unawaited(_refreshAndConnect(nextGeneration));
+    });
+    onClose?.call("$reason，正在尝试重连（$_reconnectAttempts/$_maxReconnectAttempts）");
+  }
+
+  Future<void> _refreshAndConnect(int generation) async {
+    try {
+      final refresh = _refreshArgs;
+      final fresh = refresh == null
+          ? danmakuArgs
+          : await refresh().timeout(refreshTimeout);
+      if (!_isCurrent(generation)) return;
+      danmakuArgs = fresh;
+      _refreshArgs = fresh.refresh ?? refresh;
+      _connect(generation, fresh);
+    } catch (_) {
+      // HTTP 异常可能携带请求凭据，只记录固定错误；刷新失败也消耗同一预算。
+      _failAttempt(generation, "B站弹幕连接参数刷新失败");
+    }
   }
 
   /// 拉「本房间可用的表情包」：「关键词 → 图片地址」
@@ -114,7 +198,8 @@ class BiliBiliDanmaku implements LiveDanmaku {
   /// 接口：GET https://api.live.bilibili.com/xlive/web-ucenter/v2/emoticon/GetEmoticons
   /// 需要登录 Cookie（未登录返回 {"code":-101,"message":"账号未登录"}），
   /// 失败时静默跳过——弹幕自带 URL 的那部分表情仍然能渲染。
-  Future<void> _loadRoomEmoticons(BiliBiliDanmakuArgs args) async {
+  Future<void> loadRoomEmoticons(BiliBiliDanmakuArgs args) async {
+    final generation = _generation;
     try {
       var url =
           "https://api.live.bilibili.com/xlive/web-ucenter/v2/emoticon/GetEmoticons"
@@ -171,6 +256,7 @@ class BiliBiliDanmaku implements LiveDanmaku {
           }
         }
       }
+      if (!_isCurrent(generation) || !identical(args, danmakuArgs)) return;
       _roomEmojiMap = map;
       _roomEmojiUrls = roomUrls;
       CoreLog.d(
@@ -255,6 +341,7 @@ class BiliBiliDanmaku implements LiveDanmaku {
 
   @override
   void heartbeat() {
+    if (!_authenticated) return;
     webScoketUtils?.sendMessage(encodeData(
       "",
       2,
@@ -263,9 +350,12 @@ class BiliBiliDanmaku implements LiveDanmaku {
 
   @override
   Future stop() async {
+    _stopped = true;
+    _clearConnection();
+    _refreshArgs = null;
     onMessage = null;
     onClose = null;
-    webScoketUtils?.close();
+    await _closingSockets.wait();
   }
 
   @override
@@ -392,17 +482,41 @@ class BiliBiliDanmaku implements LiveDanmaku {
     return writer.buffer;
   }
 
-  void decodeMessage(List<int> data) {
-    try {
-      //协议版本。0为JSON，可以直接解析；1为房间人气值,Body为4位Int32；2为压缩过Buffer，需要解压再处理
-      int protocolVersion = readInt(data, 6, 2);
-      //操作类型。3=心跳回应，内容为房间人气值；5=通知，弹幕、广播等全部信息；8=进房回应，空
-      int operation = readInt(data, 8, 4);
-      //内容
-      var body = data.skip(16).toList();
-      if (operation == 3) {
-        var online = readInt(body, 0, 4);
+  void decodeMessage(List<int> data) => _decodeMessage(data);
 
+  void _decodeMessage(List<int> data, {int? generation}) {
+    try {
+      _decodePackets(data, generation: generation);
+    } catch (_) {
+      CoreLog.d("B站弹幕数据包格式无效");
+      if (_awaitingAuthentication) {
+        _failAttempt(generation ?? _generation, "B站弹幕数据包格式无效");
+      }
+    }
+  }
+
+  void _decodePackets(List<int> data, {int? generation}) {
+    var offset = 0;
+    while (offset < data.length) {
+      if (generation != null && !_isCurrent(generation)) return;
+      if (data.length - offset < 16) {
+        throw const FormatException('Incomplete Bilibili packet header');
+      }
+      final packetLength = readInt(data, offset, 4);
+      final headerLength = readInt(data, offset + 4, 2);
+      if (headerLength < 16 ||
+          packetLength < headerLength ||
+          packetLength > data.length - offset) {
+        throw const FormatException('Invalid Bilibili packet length');
+      }
+      final protocolVersion = readInt(data, offset + 6, 2);
+      final operation = readInt(data, offset + 8, 4);
+      final body = data.sublist(offset + headerLength, offset + packetLength);
+      offset += packetLength;
+      if (operation == 8) {
+        _handleAuthentication(body, generation ?? _generation);
+      } else if (operation == 3) {
+        final online = readInt(body, 0, 4);
         onMessage?.call(
           LiveMessage(
             type: LiveMessageType.online,
@@ -413,24 +527,67 @@ class BiliBiliDanmaku implements LiveDanmaku {
           ),
         );
       } else if (operation == 5) {
-        if (protocolVersion == 2) {
-          body = zlib.decode(body);
-        } else if (protocolVersion == 3) {
-          body = brotli.decode(body);
-        }
-
-        var text = utf8.decode(body, allowMalformed: true);
-
-        var group =
-            text.split(RegExp(r"[\x00-\x1f]+", unicode: true, multiLine: true));
-        for (var item
-            in group.where((x) => x.length > 2 && x.startsWith('{'))) {
-          parseMessage(item);
+        if (protocolVersion == 2 || protocolVersion == 3) {
+          final decoded = protocolVersion == 2
+              ? zlib.decode(body)
+              : brotli.decode(body);
+          // 压缩体通常仍是多个完整协议帧；保留旧的直接 JSON 体兼容。
+          if (_hasPacketHeader(decoded)) {
+            _decodePackets(decoded, generation: generation);
+          } else {
+            _parseNoticeBody(decoded);
+          }
+        } else {
+          _parseNoticeBody(body);
         }
       }
-    } catch (e) {
-      CoreLog.error(e);
     }
+  }
+
+  bool _hasPacketHeader(List<int> data) {
+    if (data.length < 16) return false;
+    final length = readInt(data, 0, 4);
+    final headerLength = readInt(data, 4, 2);
+    return headerLength >= 16 &&
+        length >= headerLength &&
+        length <= data.length;
+  }
+
+  void _parseNoticeBody(List<int> body) {
+    final text = utf8.decode(body, allowMalformed: true);
+    final group =
+        text.split(RegExp(r"[\x00-\x1f]+", unicode: true, multiLine: true));
+    for (final item
+        in group.where((x) => x.length > 2 && x.startsWith('{'))) {
+      parseMessage(item);
+    }
+  }
+
+  void _handleAuthentication(List<int> body, int generation) {
+    if (!_isCurrent(generation) || !_awaitingAuthentication) return;
+    dynamic response;
+    try {
+      response = json.decode(utf8.decode(body));
+    } catch (_) {
+      _failAttempt(generation, "B站弹幕认证响应无效");
+      return;
+    }
+    final code = response is Map ? response['code'] : null;
+    if (code is! int) {
+      _failAttempt(generation, "B站弹幕认证响应缺少有效 code");
+      return;
+    }
+    if (code != 0) {
+      _failAttempt(generation, "B站弹幕认证失败（code=$code）");
+      return;
+    }
+    _awaitingAuthentication = false;
+    _authenticated = true;
+    _authenticationTimer?.cancel();
+    _authenticationTimer = null;
+    _reconnectAttempts = 0;
+    onReady?.call();
+    if (_isCurrent(generation)) heartbeat();
   }
 
   /// 从弹幕 info 里抽「表情文本 → 图片URL」映射

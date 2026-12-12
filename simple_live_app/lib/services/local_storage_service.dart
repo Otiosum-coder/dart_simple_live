@@ -130,6 +130,9 @@ class LocalStorageService extends GetxService {
   static const String kBilibiliCookie = "BilibiliCookie";
 
   /// 抖音cookie
+  /// 已确认失效的哔哩哔哩会话摘要，不保存凭据原文
+  static const String kBilibiliRejectedSessions = "BilibiliRejectedSessions";
+
   static const String kDouyinCookie = "DouyinCookie";
 
   /// 斗鱼cookie（登录后用于解除未登录的画质限制）
@@ -219,7 +222,7 @@ class LocalStorageService extends GetxService {
   T getValue<T>(dynamic key, T defaultValue) {
     try {
       var value = settingsBox.get(key, defaultValue: defaultValue) as T;
-      Log.d("Get LocalStorage：$key\r\n$value");
+      Log.d("Get LocalStorage");
       return value;
     } catch (e) {
       Log.logPrint(e);
@@ -228,12 +231,12 @@ class LocalStorageService extends GetxService {
   }
 
   Future setValue<T>(dynamic key, T value) async {
-    Log.d("Set LocalStorage：$key\r\n$value");
+    Log.d("Set LocalStorage");
     return await settingsBox.put(key, value);
   }
 
   Future removeValue<T>(dynamic key) async {
-    Log.d("Remove LocalStorage：$key");
+    Log.d("Remove LocalStorage");
     return await settingsBox.delete(key);
   }
 }

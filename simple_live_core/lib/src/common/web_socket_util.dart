@@ -13,6 +13,60 @@ typedef WebSocketChannelFactory =
 
 enum SocketStatus { connected, failed, closed }
 
+/// Keeps detached wrappers until their exposed transport cleanup succeeds.
+/// Normal reconnects only start cleanup; explicit stop awaits/retries it.
+class WebSocketCloseGroup {
+  final _pending = <WebScoketUtils, _WebSocketCleanupStep>{};
+
+  void close(WebScoketUtils? socket) {
+    if (socket == null || _pending.containsKey(socket)) return;
+    late final _WebSocketCleanupStep step;
+    step = _WebSocketCleanupStep(socket.closeAndWait, () {
+      if (identical(_pending[socket], step)) _pending.remove(socket);
+    });
+    _pending[socket] = step;
+    unawaited(step.run());
+  }
+
+  Future<void> wait() => Future.wait(
+    _pending.values.toList().map((step) => step.run()),
+  ).then<void>((_) {});
+}
+
+/// Each cancel/close is independent: completed steps are never run twice,
+/// in-flight callers share one attempt, and failures keep their resource.
+class _WebSocketCleanupStep {
+  _WebSocketCleanupStep(this._action, this._onSuccess);
+
+  final FutureOr<dynamic> Function() _action;
+  final void Function() _onSuccess;
+  Future<void>? _running;
+  bool _completed = false;
+
+  Future<void> run() {
+    if (_completed) return Future<void>.value();
+    final running = _running;
+    if (running != null) return running;
+    final future = Future<dynamic>.sync(_action).then<void>(
+      (_) {
+        _completed = true;
+        _running = null;
+        _onSuccess();
+      },
+      onError: (Object error, StackTrace stack) {
+        _running = null;
+        CoreLog.d("WS回调/清理失败：${LogSanitizer.text(error)}");
+        Error.throwWithStackTrace(error, stack);
+      },
+    );
+    _running = future;
+    // Synchronous close callers still observe errors without consuming the
+    // original future returned to an explicit waiter.
+    unawaited(future.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
+    return future;
+  }
+}
+
 class WebScoketUtils {
   SocketStatus status = SocketStatus.closed;
 
@@ -73,6 +127,7 @@ class WebScoketUtils {
   bool _closed = true;
   int _generation = 0;
   bool _usingBackup = false;
+  final _pendingCleanup = <_WebSocketCleanupStep>{};
 
   bool _isCurrent(int generation) => !_closed && generation == _generation;
 
@@ -225,6 +280,16 @@ class WebScoketUtils {
     _clearTransport();
   }
 
+  /// Waits only for cancel/close futures exposed by the channel, never ready,
+  /// platform authentication, or message acknowledgements. Some providers only
+  /// expose local close initiation, rather than the peer's closing handshake.
+  Future<void> closeAndWait() {
+    close();
+    return Future.wait(
+      _pendingCleanup.toList().map((step) => step.run()),
+    ).then<void>((_) {});
+  }
+
   /// Detach identities before calling channel code: cancellation and close may
   /// synchronously complete a stream or fail asynchronously.
   void _clearTransport() {
@@ -237,22 +302,19 @@ class WebScoketUtils {
     reconnectTimer = null;
     heartBeatTimer?.cancel();
     heartBeatTimer = null;
-    if (subscription != null) {
-      try {
-        _observe(subscription.cancel());
-      } catch (error) {
-        _logBoundaryError(error);
-      }
-    }
+    if (subscription != null) _startCleanup(subscription.cancel);
     if (channel != null) _closeChannel(channel);
   }
 
   void _closeChannel(IOWebSocketChannel channel) {
-    try {
-      _observe(channel.sink.close());
-    } catch (error) {
-      _logBoundaryError(error);
-    }
+    _startCleanup(() => channel.sink.close());
+  }
+
+  void _startCleanup(FutureOr<dynamic> Function() action) {
+    late final _WebSocketCleanupStep step;
+    step = _WebSocketCleanupStep(action, () => _pendingCleanup.remove(step));
+    _pendingCleanup.add(step);
+    unawaited(step.run());
   }
 
   void reconnect() {

@@ -33,8 +33,14 @@ class AccountPage extends GetView<AccountController> {
                 height: 36,
               ),
               title: const Text("哔哩哔哩"),
-              subtitle: Text(BiliBiliAccountService.instance.name.value),
-              trailing: const Icon(Icons.chevron_right),
+              subtitle: Text(BiliBiliAccountService.instance.statusText),
+              trailing: BiliBiliAccountService.instance.status.value ==
+                      BiliBiliAccountStatus.checking
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.chevron_right),
               onTap: controller.bilibiliTap,
             ),
           ),
