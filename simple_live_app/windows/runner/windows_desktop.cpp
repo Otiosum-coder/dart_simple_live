@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "resource.h"
+#include "quit_trace.h"
 
 namespace {
 constexpr UINT kTrayCallback = WM_APP + 42;
@@ -73,21 +74,26 @@ struct WindowsDesktop::SessionEndState {
   }
 
   bool Wait(ULONGLONG deadline) {
+    TraceWindowsQuitPhase(L"session_wait_enter");
     if (!response) {
+      TraceWindowsQuitPhase(L"session_wait_no_response_event");
       return false;
     }
     while (owner_alive && !replied) {
       const auto now = GetTickCount64();
       if (now >= deadline) {
+        TraceWindowsQuitPhase(L"session_wait_deadline_expired");
         return false;
       }
       const auto wake = MsgWaitForMultipleObjectsEx(
           1, &response, static_cast<DWORD>(deadline - now), QS_ALLINPUT,
           MWMO_INPUTAVAILABLE);
       if (wake == WAIT_OBJECT_0) {
+        TraceWindowsQuitPhase(L"session_wait_response_signaled");
         break;
       }
       if (wake != WAIT_OBJECT_0 + 1) {
+        TraceWindowsQuitPhase(L"session_wait_unexpected_wake");
         return false;
       }
       MSG message{};
@@ -95,6 +101,7 @@ struct WindowsDesktop::SessionEndState {
              PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
         if (message.message == WM_QUIT) {
           // Preserve the outer loop's exit code. This is not a cleanup ACK.
+          TraceWindowsQuitPhase(L"session_wait_intercepted_wm_quit");
           PostQuitMessage(static_cast<int>(message.wParam));
           return false;
         }
@@ -103,6 +110,8 @@ struct WindowsDesktop::SessionEndState {
       }
     }
     const bool cleaned = owner_alive && replied && acknowledged;
+    TraceWindowsQuitPhase(cleaned ? L"session_wait_acknowledged"
+                                  : L"session_wait_finished_without_ack");
     return cleaned;
   }
 };
@@ -240,7 +249,9 @@ void WindowsDesktop::Notify(const std::string& method, std::unique_ptr<Value> ar
 }
 
 void WindowsDesktop::RequestSessionEnd() {
+  TraceWindowsQuitPhase(L"session_request_enter");
   if (session_end_) {
+    TraceWindowsQuitPhase(L"session_request_duplicate");
     return;  // Reentrant and later confirmations share one wait.
   }
   const auto state = std::make_shared<SessionEndState>();
@@ -252,23 +263,33 @@ void WindowsDesktop::RequestSessionEnd() {
     auto result = std::make_unique<flutter::MethodResultFunctions<Value>>(
         [state](const Value* value) {
           const auto cleaned = value ? std::get_if<bool>(value) : nullptr;
+          TraceWindowsQuitPhase(cleaned && *cleaned
+              ? L"session_dart_ack_true" : L"session_dart_ack_false");
           state->Complete(cleaned && *cleaned);
         },
         [state](const std::string&, const std::string&, const Value*) {
+          TraceWindowsQuitPhase(L"session_dart_ack_error");
           state->Complete(false);
         },
         [state]() {
+          TraceWindowsQuitPhase(L"session_dart_ack_not_implemented");
           state->Complete(false);
         });
+    TraceWindowsQuitPhase(L"session_channel_invoke_begin");
     channel_->InvokeMethod("sessionEndRequested", nullptr, std::move(result));
+    TraceWindowsQuitPhase(L"session_channel_invoke_returned");
   } else {
+    TraceWindowsQuitPhase(L"session_channel_missing");
   }
   // InvokeMethod and DispatchMessage can destroy the owner. Only shared state
   // is used from here on; timeout/failure always releases Windows to proceed.
   // The outer runner loop exits on WM_QUIT. Only a successful cleanup ACK is
   // safe to post it; timeout or failure keeps the app alive for data safety.
   const bool cleaned = state->Wait(deadline);
+  TraceWindowsQuitPhase(cleaned ? L"session_postquit_begin"
+                                : L"session_postquit_skipped_cleanup_failed");
   if (cleaned) PostQuitMessage(0);
+  TraceWindowsQuitPhase(L"session_request_return");
 }
 
 void WindowsDesktop::RequestShow() {
@@ -354,12 +375,16 @@ std::optional<LRESULT> WindowsDesktop::HandleMessage(UINT message, WPARAM wparam
     return 0;
   }
   if (message == WM_QUERYENDSESSION) {
+    TraceWindowsQuitPhase(L"WM_QUERYENDSESSION_enter");
     // This query can still be cancelled by Windows or another application.
     // Suppress close-to-tray, but keep Dart and storage running until confirmed.
     session_ending_ = true;
+    TraceWindowsQuitPhase(L"WM_QUERYENDSESSION_return_true");
     return TRUE;
   }
   if (message == WM_ENDSESSION) {
+    TraceWindowsQuitPhase(wparam == FALSE ? L"WM_ENDSESSION_cancelled"
+                                          : L"WM_ENDSESSION_confirmed_enter");
     if (wparam == FALSE) {
       // Only an unconfirmed query is cancellable; never undo accepted cleanup.
       if (!session_end_) session_ending_ = false;
@@ -367,10 +392,12 @@ std::optional<LRESULT> WindowsDesktop::HandleMessage(UINT message, WPARAM wparam
     }
     session_ending_ = true;
     RequestSessionEnd();
+    TraceWindowsQuitPhase(L"WM_ENDSESSION_request_returned");
     return 0;
   }
   if (message == WM_CLOSE && session_ending_) {
     // Suppress close until Dart has acknowledged cleanup; that path posts WM_QUIT.
+    TraceWindowsQuitPhase(L"WM_CLOSE_suppressed_during_session_end");
     return 0;
   }
   return std::nullopt;
