@@ -138,6 +138,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 安装 Flutter 所需 unzip
+        shell: pwsh
+        run: |
+          choco install unzip --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $chocolateyBin = Join-Path $env:ChocolateyInstall 'bin'
+          $unzipCommand = Join-Path $chocolateyBin 'unzip.exe'
+          if (-not (Test-Path -LiteralPath $unzipCommand)) { throw "找不到 unzip：$unzipCommand" }
+          Add-Content -Path $env:GITHUB_PATH -Value $chocolateyBin -Encoding utf8
+          & $unzipCommand -v
+
       - name: 读取 Windows 四段版本号
         id: version
         shell: bash
