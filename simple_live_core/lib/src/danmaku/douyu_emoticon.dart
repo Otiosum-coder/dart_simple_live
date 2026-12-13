@@ -30,19 +30,19 @@ class DouyuEmoticon {
   /// 接口不给素材尺寸，统一按正方形渲染
   static const double imageRatio = 1.0;
 
-  /// 斗鱼直播间普通弹幕表情（公开聊天室脚本中的名称与静态素材映射）。
-  /// 来源：live-next-player-aside-master/js/live-next-player-aside_538e6e7.js。
+  /// 斗鱼直播间普通弹幕表情映射，低清素材替换为全局目录中的高清图片。
+  /// 名称来源：live-next-player-aside-master/js/live-next-player-aside_538e6e7.js。
   static const Map<String, String> commonEmoticons = {
     "大叫":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/dajiao_87764e2.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2020/06/05/202006052017391405125927966.png?i=258a7582b76146f4279d0b25a76191d582",
     "就这":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/jiuzhe_06834a8.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2020/06/05/202006052017599826555609738.png?i=25835e9ed282ed83b80d4500bce197a582",
     "口罩":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/kouzhao_18771f5.png",
     "喷子":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/penzi_d8b15f7.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2020/06/05/202006052018439848438484956.png?i=258f5eb5073d37a79b33af54c4ac4a3582",
     "招财猫":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/zhaocaimao_2c898ff.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2020/06/05/202006052019021652322498063.png?i=258c89b69033dead2e4b95ed85c56e3582",
     "白妹":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/baimei_c02a7d8.png",
     "半遮面":
@@ -52,15 +52,15 @@ class DouyuEmoticon {
     "开车":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/kaiche_5da53a8.png",
     "奈斯":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/naisi_52035ac.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/20191122110933474751962373.png?i=2585f9c1c6ac66b26069e556e970faa582",
     "嘻嘻":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/xixi_9687edb.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109334830819644607.png?i=2585360c3f43b403178b13417603824582",
     "暴躁":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/baozao_13bfa14.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109338791104809856.png?i=258786c6284a4234c6f90decf6b1937582",
     "吃惊":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/chijing_ff6ad76.png",
     "瞅瞅":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/chouchou_6174193.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109345892206725751.png?i=25807c545ccf46a52df41b4a9c1919e582",
     "发狂":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/fakuang_714ca05.png",
     "跟我来":
@@ -72,31 +72,31 @@ class DouyuEmoticon {
     "哈喽":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/halou_710cca7.png",
     "好困":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/haokun_6d2c36c.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109368803147669567.png?i=258aef714bb9ebff81fedf41eab9be4582",
     "哼":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/heng_5af96ca.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109372436826126339.png?i=2584a968402c709d379ab6fdd98fe68582",
     "猴子":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/houzi_0c868ce.png",
     "绝望":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/juewang_814d3d2.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/20191122110938107752806862.png?i=2583ffe9d407bfd09978fcddf7da18e582",
     "乐呵":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/lehe_996dbeb.png",
     "喵喵":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/miaomiao_ca4b1a8.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109388626230251833.png?i=258b998de2d30c5e490d27a8806af11582",
     "内伤":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/neishang_0e0ed95.png",
     "凝视":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/ningshi_8d0bed4.png",
     "期待":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/qidai_0cae4e2.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/20191122110940308531516290.png?i=2582d35bf20682dc8bee3d3e6993b5a582",
     "伤感":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/shanggan_1f58082.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109404796147084483.png?i=2587b5dca2534f69cf3e721c088e105582",
     "伤心":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/shangxin_51a921e.png",
     "生气":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/shengqi_28bea26.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109411953110444059.png?i=25854960d9c52e2b3dcbfd2cc8de386582",
     "思考":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/sikao_19ec1f8.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109415456321094167.png?i=258f7d709ef4f24f46219d33ac52d93582",
     "six":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/six_02f6b81.png",
     "天呐":
@@ -106,7 +106,7 @@ class DouyuEmoticon {
     "哇":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/wa_281d84c.png",
     "我去":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/woqu_42b2979.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109434306279714848.png?i=2586f566c1100e71248fb9d719495d1582",
     "咬":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/yao_376d56d.png",
     "有毒":
@@ -114,7 +114,7 @@ class DouyuEmoticon {
     "赞一个":
         "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/zanyige_088bee5.png",
     "阵亡":
-        "https://shark2.douyucdn.cn/front-publish/live-next-player-aside-master/assets/images/zhenwang_386f42c.png",
+        "https://img.douyucdn.cn/data/yuba/emotion/2019/11/22/201911221109448611190366642.png?i=258b168cbcc017a1c8e8cc7e1d56537582",
   };
 
   /// Additional public composer pack (`tes`) exposed by the live room's

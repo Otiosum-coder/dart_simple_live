@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.io.FileInputStream
+import org.gradle.api.tasks.Copy
 
 plugins {
     id("com.android.application")
@@ -81,4 +82,29 @@ dependencies {
 
 flutter {
     source = "../.."
+}
+
+tasks.withType<Copy>().configureEach {
+    if (name.startsWith("copyFlutterAssets")) {
+        doLast {
+            val flutterAssets = destinationDir.resolve("flutter_assets")
+            val emojiFont = flutterAssets.resolve(
+                "packages/canvas_danmaku/fonts/NotoColorEmoji.ttf"
+            )
+            val fontManifest = flutterAssets.resolve("FontManifest.json")
+
+            if (emojiFont.exists()) {
+                emojiFont.delete()
+            }
+            if (fontManifest.exists()) {
+                @Suppress("UNCHECKED_CAST")
+                val fonts = groovy.json.JsonSlurper().parse(fontManifest)
+                    as List<Map<String, Any?>>
+                val filteredFonts = fonts.filterNot {
+                    it["family"] == "packages/canvas_danmaku/LiveEmoji"
+                }
+                fontManifest.writeText(groovy.json.JsonOutput.toJson(filteredFonts))
+            }
+        }
+    }
 }

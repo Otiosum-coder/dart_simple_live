@@ -254,6 +254,55 @@ void main() {
     ]);
   });
 
+  test('低清静态映射使用全局目录里的高清图片', () {
+    final catalog = DouyuEmoticonCatalog(
+      sharkPack: DouyuEmoticon.parseGlobalEmoticons(
+        douyuGlobalEmoticonSnapshot,
+      ),
+      dynamicEmoticons: const {},
+    );
+    final canonicalUrls = _canonicalUrls();
+    final names = [
+      '大叫',
+      '喷子',
+      '就这',
+      '招财猫',
+      '奈斯',
+      '嘻嘻',
+      '暴躁',
+      '瞅瞅',
+      '好困',
+      '哼',
+      '绝望',
+      '喵喵',
+      '期待',
+      '伤感',
+      '生气',
+      '思考',
+      '我去',
+      '阵亡',
+    ];
+    final expectedUrls = <String>[];
+    for (final name in names) {
+      final highResolutionUrl = canonicalUrls['鲨鱼娘$name']!;
+      expect(
+        DouyuEmoticon.commonEmoticons[name],
+        highResolutionUrl,
+        reason: '[$name] must use the 58x58 global asset',
+      );
+      expectedUrls.addAll([highResolutionUrl, highResolutionUrl]);
+    }
+    expect(
+      _urls(
+        DouyuEmoticon.parseCatalogSpans(
+          names.expand((name) => ['[$name]', '[emot:dy$name]']).join(),
+          catalog,
+        ),
+      ),
+      expectedUrls,
+    );
+  });
+
   test('精确canonical在短名歧义之前解析，包名前缀仍精确选择对应同名包', () {
     final pack = DouyuEmoticon.parseGlobalEmoticons(
       douyuGlobalEmoticonSnapshot,
