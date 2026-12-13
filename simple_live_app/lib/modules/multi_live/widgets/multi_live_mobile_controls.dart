@@ -14,12 +14,12 @@ import 'package:simple_live_app/modules/live_room/player/player_controls.dart'
         buildLockButton,
         showDanmakuSettings,
         showLinesInfo,
-        showPlayerSettings,
         showQualitesInfo;
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/danmaku_input_bar.dart';
 
+import '../integration/multi_live_playback_settings.dart';
 import '../session/multi_live_room_spec.dart';
 
 import 'multi_live_room_tile.dart' show runMultiLiveAction;
@@ -28,8 +28,7 @@ import 'multi_live_view_model.dart';
 /// Controls the enlarged room without owning or moving any player.
 ///
 /// 外观与普通直播全屏共用 [buildFullscreenTopBar] / [buildFullscreenBottomBar] /
-/// [buildLockButton]，设置、弹幕、清晰度、线路面板和弹幕输入框也直接复用普通直播
-/// 的实现；这里只负责多开特有的部分：窗口侧边栏与退出横屏。
+/// [buildLockButton]。播放设置复用多开面板，弹幕、清晰度和线路继续使用普通直播控件。
 class MultiLiveMobileControls extends StatefulWidget {
   const MultiLiveMobileControls(
       {super.key, required this.model, required this.roomId});
@@ -453,8 +452,11 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
                     IconButton(
                         key: const ValueKey('mobile-fullscreen-settings'),
                         tooltip: '设置',
-                        onPressed: () =>
-                            _press(() => showPlayerSettings(controller)),
+                        onPressed: () => _action(() async {
+                              await _showSidePanel<void>((_) =>
+                                  MultiLivePlaybackSettingsPanel(
+                                      room: controller));
+                            }),
                         icon: const Icon(Icons.more_horiz,
                             color: Colors.white, size: 24)),
                   ]),

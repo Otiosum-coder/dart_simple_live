@@ -6,8 +6,11 @@ import 'package:get/get.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
+import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/multi_live/widgets/multi_live_mobile_controls.dart';
 import 'package:simple_live_app/modules/multi_live/integration/multi_live_media.dart';
 
+import 'page_interaction_test.dart' show FakeModel;
 import 'session_lifecycle_test.dart' show LifecycleRoom;
 
 class _Settings extends AppSettingsController {
@@ -74,6 +77,35 @@ class _TestRoom extends LifecycleRoom {
   VideoController get videoController => _video;
 }
 
+class _FullscreenModel extends FakeModel {
+  _FullscreenModel(this.room) : super(2, maxRooms: 2) {
+    maximizedRoomId = 'room0';
+  }
+
+  final _TestRoom room;
+
+  @override
+  LiveRoomController? roomControllerFor(String id) =>
+      id == 'room0' ? room : null;
+}
+
+Future<void> _finishCleanup(WidgetTester tester, Future<void> cleanup) async {
+  var finished = false;
+  Object? failure;
+  unawaited(cleanup.then<void>((_) {
+    finished = true;
+  }, onError: (Object error) {
+    failure = error;
+  }));
+  for (var turn = 0; turn < 20 && !finished && failure == null; turn++) {
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  }
+  expect(failure, isNull);
+  expect(finished, isTrue, reason: 'Room cleanup must finish.');
+  await cleanup;
+}
+
 Future<_TestRoom> _mount(WidgetTester tester, {bool autoPause = false}) async {
   final settings = Get.put<AppSettingsController>(_Settings());
   settings.playerAutoPause.value = autoPause;
@@ -90,6 +122,38 @@ Future<_TestRoom> _mount(WidgetTester tester, {bool autoPause = false}) async {
 }
 
 void main() {
+  testWidgets('手机横屏播放设置侧栏可以打开和关闭', (tester) async {
+    final room = await _mount(tester);
+    final model = _FullscreenModel(room);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MultiLiveMobileControls(model: model, roomId: 'room0'),
+      ),
+    ));
+    try {
+      room.isVertical.value = true;
+      await tester.tap(find.byKey(const ValueKey('mobile-fullscreen-touch')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.byKey(const ValueKey('mobile-fullscreen-settings')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('multi-live-playback-settings-panel')),
+          findsOneWidget);
+      expect(find.text('清晰度'), findsOneWidget);
+      expect(find.text('线路'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭设置'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('multi-live-playback-settings-panel')),
+          findsNothing);
+      expect(model.maximizedRoomId, 'room0');
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      room.hideControlsTimer?.cancel();
+      await _finishCleanup(tester, room.closePlaybackDelay());
+      model.dispose();
+    }
+  });
+
   testWidgets('playback settings change actual video scale without remounting',
       (tester) async {
     final room = await _mount(tester);
