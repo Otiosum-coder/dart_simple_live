@@ -2440,6 +2440,7 @@ ${error?.stackTrace}''');
       _stopLiveWaitPoll();
     });
     await attempt('superChats', () {
+      _seenSuperChatIds.clear();
       superChats.clear();
       clearOverlaySuperChats();
     });
