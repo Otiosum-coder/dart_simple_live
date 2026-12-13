@@ -895,27 +895,33 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   /// 去重窗口独立于卡片展示时长；重复包不续期，防止同一 ID 永久驻留。
   static const _voiceIdWindow = Duration(minutes: 10);
   static const _voiceIdCapacity = 2048;
-  final _voiceIds = <String, Duration>{};
+  final _voiceIds = <String, ({Duration at, bool hasText})>{};
   final _voiceDedupStopwatch = Stopwatch()..start();
   final Duration Function()? _voiceDedupNow;
 
-  bool _rememberVoiceId(String id) {
+  bool _rememberVoiceId(String id, {required bool hasText}) {
     final now = _voiceDedupNow?.call() ?? _voiceDedupStopwatch.elapsed;
     // 插入顺序就是时间顺序，只从队首淘汰；每个条目最多删除一次，摊销 O(1)。
     while (_voiceIds.isNotEmpty) {
       final oldestId = _voiceIds.keys.first;
-      if (now - _voiceIds[oldestId]! < _voiceIdWindow) {
+      if (now - _voiceIds[oldestId]!.at < _voiceIdWindow) {
         break;
       }
       _voiceIds.remove(oldestId);
     }
-    if (_voiceIds.containsKey(id)) {
+    final existing = _voiceIds[id];
+    if (existing != null) {
+      // voice_trlt 可能先给出占位正文；同 ID 的 comm_chatmsg 到达时只升级这次占位。
+      if (!existing.hasText && hasText) {
+        _voiceIds[id] = (at: existing.at, hasText: true);
+        return true;
+      }
       return false;
     }
     if (_voiceIds.length >= _voiceIdCapacity) {
       _voiceIds.remove(_voiceIds.keys.first);
     }
-    _voiceIds[id] = now;
+    _voiceIds[id] = (at: now, hasText: hasText);
     return true;
   }
 
