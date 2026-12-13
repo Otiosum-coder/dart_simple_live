@@ -59,13 +59,6 @@ class DouyinDanmaku implements LiveDanmaku {
   Future start(dynamic args) async {
     danmakuArgs = args as DouyinDanmakuArgs;
     _startedArgs = danmakuArgs;
-    var ts = DateTime.now().millisecondsSinceEpoch;
-    var uri = Uri.parse(serverUrl).replace(
-      scheme: "wss",
-      queryParameters: {
-        "app_name": "douyin_web",
-        "version_code": "180800",
-        "webcast_sdk_version": "1.3.0",
     unawaited(
       Future<void>(() async {
         await DouyinEmojiAssets.instance.load(
@@ -76,6 +69,13 @@ class DouyinDanmaku implements LiveDanmaku {
         );
       }),
     );
+    var ts = DateTime.now().millisecondsSinceEpoch;
+    var uri = Uri.parse(serverUrl).replace(
+      scheme: "wss",
+      queryParameters: {
+        "app_name": "douyin_web",
+        "version_code": "180800",
+        "webcast_sdk_version": "1.3.0",
         "update_version_code": "180800",
         "compress": "gzip",
         // "internal_ext":
