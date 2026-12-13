@@ -324,6 +324,13 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     try {
       final catalog = await DouyuEmoticon.loadCatalog(
         roomId,
+        onUpdate: (catalog) {
+          if (!_stopped &&
+              _emoticonLoadGuard.isCurrent(generation, roomId) &&
+              danmakuArgs.roomId == roomId) {
+            _emoticons = catalog;
+          }
+        },
         cookie: danmakuArgs.cookie,
       );
       if (_stopped ||
@@ -331,6 +338,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
           danmakuArgs.roomId != roomId) {
         return;
       }
+      _emoticons = catalog;
     } catch (e) {
       CoreLog.error(e);
     }
@@ -345,19 +353,11 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     // 必须先建好 completer 再发 loginreq。
     // 之前漏了这行：下面的 await 直接对 null 做 ! → NPE，
     // joinRoom 在 joingroup 之前就中断，表现为「服务器连上了但一条弹幕都收不到」
-        onUpdate: (catalog) {
-          if (!_stopped &&
-              _emoticonLoadGuard.isCurrent(generation, roomId) &&
-              danmakuArgs.roomId == roomId) {
-            _emoticons = catalog;
-          }
-        },
     var login = _loginCompleter = Completer<void>();
     // 按网页版抓包的真实格式（username + uid + ver/aver/ct）
     webScoketUtils?.sendMessage(
       serializeDouyu(
         "type@=loginreq/roomid@=${args.roomId}"
-      _emoticons = catalog;
         "/username@=${args.username}/uid@=${args.uid}"
         "/devid@=${args.devid}/ver@=20220825/aver@=218101901/ct@=0/",
       ),
@@ -400,6 +400,13 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     danmakuArgs = danmakuArgs.refreshedCookie(cookie);
     // A refreshed credential invalidates only this room's sender generation.
     _invalidateSender();
+    if (!_stopped && danmakuArgs.roomId.isNotEmpty) {
+      // The previous DFans request may have used an anonymous/old cookie.
+      // Invalidate it and reload against the refreshed permission context.
+      _emoticons = DouyuEmoticonCatalog.commonOnly();
+      final generation = _emoticonLoadGuard.begin(danmakuArgs.roomId);
+      unawaited(_loadEmoticons(danmakuArgs.roomId, generation));
+    }
     CoreLog.i("斗鱼弹幕：cookie 已刷新 ${danmakuArgs.sendReadyDesc}");
   }
 
@@ -420,13 +427,6 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   /// chatres 经常丢失，但广播一定会到）
   Completer<void>? _broadcastCompleter;
   String? _pendingBroadcastText;
-    if (!_stopped && danmakuArgs.roomId.isNotEmpty) {
-      // The previous DFans request may have used an anonymous/old cookie.
-      // Invalidate it and reload against the refreshed permission context.
-      _emoticons = DouyuEmoticonCatalog.commonOnly();
-      final generation = _emoticonLoadGuard.begin(danmakuArgs.roomId);
-      unawaited(_loadEmoticons(danmakuArgs.roomId, generation));
-    }
   DateTime? _lastSendAt;
 
   /// 登录 vk 签名的固定盐值（网页 JS 常量，不是账号密钥）
@@ -883,12 +883,14 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   @override
   Future stop() async {
     _stopped = true;
+    _emoticonLoadGuard.invalidate();
     _voiceIds.clear();
     _resetReceiverPackets();
     onMessage = null;
     onClose = null;
     _detachReceiver();
     _invalidateSender();
+    await Future.wait([_closingReceivers.wait(), _closingSenders.wait()]);
   }
 
   /// 两个来源共用最近 10 分钟已出卡的 vrid，最多保留 2048 条。
