@@ -42,8 +42,40 @@ permissions:
   contents: write
 
 jobs:
+  # 发布 tag 必须指向 main 历史中的提交。手动从分支构建只生成 Artifacts，跳过此检查。
+  validate-release-source:
+    name: 验证发布标签来自 main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 检出完整 Git 历史
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 验证标签提交已包含在 main
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_commit="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          git fetch --no-tags origin main
+          main_commit="$(git rev-parse 'FETCH_HEAD^{commit}')"
+          if ! git merge-base --is-ancestor "$tag_commit" "$main_commit"; then
+            echo "::error::拒绝发布：${GITHUB_REF_NAME} 指向的提交 ${tag_commit} 不在 origin/main（${main_commit}）历史中。请先合入 main，再创建发布标签。"
+            exit 1
+          fi
+          echo "发布提交 ${tag_commit} 已包含在 origin/main（${main_commit}）中。"
+
+      - name: 手动构建不发布 Release
+        if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')
+        run: echo "手动构建只生成 Artifacts，无需验证发布标签。"
+
   # ---------------------------------------------------------------- Android APK
   build-apk:
+    needs: validate-release-source
     if: ${{ github.event_name == 'push' || inputs.build_apk }}
     runs-on: ubuntu-latest
     steps:
@@ -125,6 +157,7 @@ jobs:
 
   # ------------------------------------------------------------- Windows EXE
   build-windows:
+    needs: validate-release-source
     if: ${{ github.event_name == 'push' || inputs.build_windows }}
     # 固定到 windows-2022（VS 2022，与本地一致）：windows-latest 已升级到 VS 18/MSVC 14.51，
     # 把 <experimental/coroutine> 从警告变成硬错误，permission_handler_windows 等插件会编译失败
@@ -260,6 +293,7 @@ jobs:
 
   # ---------------------------------------------------------------- Linux
   build-linux:
+    needs: validate-release-source
     if: ${{ github.event_name == 'push' || inputs.build_linux }}
     runs-on: ubuntu-24.04
     steps:
@@ -325,6 +359,7 @@ jobs:
 
   # ---------------------------------------------------------------- macOS
   build-macos:
+    needs: validate-release-source
     # 只在手动触发且勾选时构建：macOS Runner 容量紧张，
     # 打 tag 自动构建会因抢不到机器而失败，拖累整个 Release
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos }}
@@ -411,6 +446,7 @@ jobs:
 
   # ---------------------------------------------------------------- iOS
   build-ios:
+    needs: validate-release-source
     # 同 macOS：仅手动触发；iOS 也要 macOS Runner，容量紧张时不参与自动发布
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_ios }}
     continue-on-error: true
