@@ -691,6 +691,8 @@ class LiveRoomController extends PlayerController
         'demuxer-readahead-secs': '20',
         'demuxer-max-bytes': '64MiB',
         'demuxer-max-back-bytes': '32MiB',
+        if (embedded) 'cache-on-disk': 'no',
+        if (embedded) 'demuxer-seekable-cache': 'yes',
         'network-timeout': '30',
       };
       for (var entry in options.entries) {
