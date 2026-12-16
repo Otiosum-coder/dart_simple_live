@@ -160,6 +160,14 @@ typedef DouyuSenderSocketFactory =
       required void Function(String) onClose,
     });
 
+/// 斗鱼高能语音弹幕的详情接口：按记录 ID 补全正文、用户资料与截止时间。
+typedef DouyuVoiceDetailLoader =
+    Future<List<Map<String, dynamic>>> Function(
+      String roomId,
+      List<String> recordIds,
+      String cookie,
+    );
+
 /// GS 房间归属只对一次 loginreq 有效，不随发送连接的登录态复用。
 class _DouyuScRoomContext {
   _DouyuScRoomContext(this.roomId);
@@ -177,12 +185,15 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     this.senderPreheatDelay = const Duration(milliseconds: 1500),
     Duration Function()? voiceDedupNow,
     DateTime Function()? voiceNow,
+    DouyuVoiceDetailLoader? voiceDetailLoader,
   }) : _senderSocketFactory = senderSocketFactory ?? WebScoketUtils.new,
        _voiceDedupNow = voiceDedupNow,
-       _voiceNow = voiceNow ?? DateTime.now;
+       _voiceNow = voiceNow ?? DateTime.now,
+       _voiceDetailLoader = voiceDetailLoader;
   final DouyuSenderSocketFactory _senderSocketFactory;
   final Duration senderPreheatDelay;
   final DateTime Function() _voiceNow;
+  final DouyuVoiceDetailLoader? _voiceDetailLoader;
   final _receiverPackets = _DouyuPacketDecoder();
   final _senderPackets = _DouyuPacketDecoder();
   int _receiverGeneration = 0;
@@ -272,6 +283,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     // 重新 start（换房 / 刷新 / 重连）要复位，否则预热会被 stop() 的标记挡住
     _stopped = false;
     _voiceIds.clear();
+    _resetVoiceDetailState();
     _resetReceiverPackets();
     _invalidateSender();
     danmakuArgs = args is DouyuDanmakuArgs
@@ -885,6 +897,7 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
     _stopped = true;
     _emoticonLoadGuard.invalidate();
     _voiceIds.clear();
+    _resetVoiceDetailState();
     _resetReceiverPackets();
     onMessage = null;
     onClose = null;
@@ -900,6 +913,22 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   final _voiceIds = <String, ({Duration at, bool hasText})>{};
   final _voiceDedupStopwatch = Stopwatch()..start();
   final Duration Function()? _voiceDedupNow;
+
+  /// 已展示占位正文、正在等待详情接口补全的语音弹幕。
+  final Map<String, LiveSuperChatMessage> _pendingVoiceDetails = {};
+  final Map<String, Timer> _voiceDetailRetryTimers = {};
+  final Set<String> _voiceDetailInFlight = {};
+  int _voiceDetailGeneration = 0;
+
+  void _resetVoiceDetailState() {
+    _voiceDetailGeneration++;
+    _pendingVoiceDetails.clear();
+    _voiceDetailInFlight.clear();
+    for (final timer in _voiceDetailRetryTimers.values) {
+      timer.cancel();
+    }
+    _voiceDetailRetryTimers.clear();
+  }
 
   bool _rememberVoiceId(String id, {required bool hasText}) {
     final now = _voiceDedupNow?.call() ?? _voiceDedupStopwatch.elapsed;
@@ -951,6 +980,12 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       }
       //斗鱼好像不会返回人气值
       if (type == "chatmsg") {
+        // 官方网页/客户端不展示缺少 dms 的“阴间弹幕”（通常是串房或机器人
+        // 广播，例如户外直播间里混入的英雄联盟弹幕）；上游旧版也按此过滤。
+        final dms = jsonData["dms"]?.toString().trim() ?? "";
+        if (dms.isEmpty) {
+          return;
+        }
         // 普通聊天和表情独立报文不保证都携带 dms；按聊天必需字段过滤损坏包。
         final textValue = jsonData["txt"];
         final userId = jsonData["uid"]?.toString().trim() ?? "";
@@ -1029,12 +1064,43 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
   }) {
     try {
       final mtype = int.tryParse(jsonData["mtype"]?.toString() ?? "") ?? 2;
-      // BS 全量没有可靠房间归属；只有已确认房间的 GS 登录可以补录初始队列。
-      if ((mtype != 2 && !(allowInitial && mtype == 1)) ||
-          !_matchesVoiceRoom(jsonData)) {
+      if (!_matchesVoiceRoom(jsonData)) {
         return;
       }
       final items = _decodeVoiceList(jsonData["list"]);
+      // mtype=3 是记录更新/撤回通知；官方 H5 收到后会重新拉取详情。
+      // 只处理已展示过的占位记录：有正文就直接升级，没有则重新拉详情，
+      // 不为没见过的记录新建卡片，避免把撤回记录重新显示出来。
+      if (mtype == 3) {
+        for (final item in items) {
+          if (owns != null && !owns()) break;
+          final map = _decodeVoiceItem(item);
+          if (map == null || !_matchesVoiceRoom(map)) continue;
+          final vrid = map["vrId"]?.toString() ?? "";
+          if (vrid.isEmpty || !_pendingVoiceDetails.containsKey(vrid)) {
+            continue;
+          }
+          final text = _voiceText(map);
+          if (text != "（语音弹幕）") {
+            _emitVoiceCard(
+              id: vrid,
+              userName: _voiceUserName(map),
+              face: _voiceFace(map),
+              text: text,
+              price: _voicePriceYuan(map),
+              expiresAt: _voiceEndTime(map),
+              source: "voice_trlt",
+            );
+          } else {
+            _scheduleVoiceDetailFetch(vrid);
+          }
+        }
+        return;
+      }
+      // BS 全量没有可靠房间归属；只有已确认房间的 GS 登录可以补录初始队列。
+      if (mtype != 2 && !(allowInitial && mtype == 1)) {
+        return;
+      }
       for (final item in items) {
         if (owns != null && !owns()) break;
         final map = _decodeVoiceItem(item);
@@ -1146,10 +1212,14 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       color: color,
     );
     if (sc == null) return;
+    final placeholder = sc.message == "（语音弹幕）";
     // 完成来源校验、正文校验和建卡后再占用 ID，避免无效消息挡住后续有效报文。
-    if (id.isNotEmpty &&
-        !_rememberVoiceId(id, hasText: sc.message != "（语音弹幕）")) {
+    if (id.isNotEmpty && !_rememberVoiceId(id, hasText: !placeholder)) {
       return;
+    }
+    if (id.isNotEmpty && !placeholder) {
+      _pendingVoiceDetails.remove(id);
+      _voiceDetailRetryTimers.remove(id)?.cancel();
     }
     onMessage?.call(
       LiveMessage(
@@ -1160,6 +1230,170 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
         data: sc,
       ),
     );
+    if (placeholder && id.isNotEmpty && !_stopped) {
+      _pendingVoiceDetails.putIfAbsent(id, () => sc);
+      _scheduleVoiceDetailFetch(id);
+    }
+  }
+
+  void _scheduleVoiceDetailFetch(String id) {
+    if (_stopped || id.isEmpty || !_pendingVoiceDetails.containsKey(id)) {
+      return;
+    }
+    unawaited(
+      _requestVoiceDetail(id, 0, _voiceDetailGeneration, danmakuArgs.roomId),
+    );
+  }
+
+  /// 语音弹幕实时事件里可能只有占位正文（STT 尚未写入或队列项不带
+  /// content）。官方 H5 会调用 batchVoiceDetail 按记录 ID 取完整正文，
+  /// 这里用同样的接口补全并升级原卡片。
+  Future<void> _requestVoiceDetail(
+    String id,
+    int attempt,
+    int generation,
+    String roomId,
+  ) async {
+    if (_stopped ||
+        generation != _voiceDetailGeneration ||
+        danmakuArgs.roomId != roomId ||
+        !_pendingVoiceDetails.containsKey(id) ||
+        !_voiceDetailInFlight.add(id)) {
+      return;
+    }
+    List<Map<String, dynamic>> records;
+    try {
+      records = await (_voiceDetailLoader ?? _defaultDouyuVoiceDetailLoader)(
+        roomId,
+        [id],
+        danmakuArgs.cookie,
+      );
+    } catch (e) {
+      CoreLog.error(e);
+      records = const [];
+    } finally {
+      _voiceDetailInFlight.remove(id);
+    }
+    if (_stopped ||
+        generation != _voiceDetailGeneration ||
+        danmakuArgs.roomId != roomId) {
+      return;
+    }
+    final base = _pendingVoiceDetails[id];
+    if (base == null) {
+      return;
+    }
+    Map<String, dynamic>? record;
+    for (final item in records) {
+      final recordId = (item["voiceRecordId"] ?? item["vrId"])?.toString();
+      if (recordId == id) {
+        record = item;
+        break;
+      }
+    }
+    if (record != null) {
+      final recordRoom = record["rid"]?.toString() ?? "";
+      if (recordRoom.isNotEmpty && recordRoom != roomId) {
+        record = null;
+      }
+    }
+    final text = record?["content"]?.toString().trim() ?? "";
+    if (text.isNotEmpty) {
+      final upgraded = _cardFromVoiceDetail(base, record!, text);
+      _pendingVoiceDetails.remove(id);
+      _voiceDetailRetryTimers.remove(id)?.cancel();
+      if (_rememberVoiceId(id, hasText: true)) {
+        onMessage?.call(
+          LiveMessage(
+            type: LiveMessageType.superChat,
+            userName: upgraded.userName,
+            message: upgraded.message,
+            color: LiveMessageColor.white,
+            data: upgraded,
+          ),
+        );
+      }
+      return;
+    }
+    const delays = [
+      Duration(milliseconds: 800),
+      Duration(milliseconds: 2500),
+      Duration(milliseconds: 5000),
+    ];
+    if (attempt < delays.length && _pendingVoiceDetails.containsKey(id)) {
+      _voiceDetailRetryTimers.remove(id)?.cancel();
+      _voiceDetailRetryTimers[id] = Timer(delays[attempt], () {
+        _voiceDetailRetryTimers.remove(id);
+        unawaited(_requestVoiceDetail(id, attempt + 1, generation, roomId));
+      });
+    }
+  }
+
+  LiveSuperChatMessage _cardFromVoiceDetail(
+    LiveSuperChatMessage base,
+    Map<String, dynamic> record,
+    String text,
+  ) {
+    final detailName = _voiceUserName(record);
+    final detailFace = _voiceFace(record);
+    final detailPrice = _voicePriceYuan(record);
+    return LiveSuperChatMessage(
+      id: base.id,
+      userName: base.userName == "神秘人" ? detailName : base.userName,
+      face: base.face.isNotEmpty ? base.face : detailFace,
+      message: text,
+      price: base.price > 0 ? base.price : detailPrice,
+      priceLabel: base.priceLabel,
+      startTime: base.startTime,
+      endTime: base.endTime,
+      backgroundColor: base.backgroundColor,
+      backgroundBottomColor: base.backgroundBottomColor,
+    );
+  }
+
+  /// 补全队列/实时语音卡片中仍是占位正文的记录。
+  /// 返回新列表；接口失败时原样返回，不阻塞房间进入。
+  Future<List<LiveSuperChatMessage>> fillVoiceCardDetails(
+    List<LiveSuperChatMessage> cards,
+  ) async {
+    final roomId = danmakuArgs.roomId;
+    if (roomId.isEmpty) return cards;
+    final missing = <String>[];
+    for (final card in cards) {
+      if (card.id.isNotEmpty &&
+          card.message.trim() == "（语音弹幕）" &&
+          !missing.contains(card.id)) {
+        missing.add(card.id);
+      }
+    }
+    if (missing.isEmpty) return cards;
+    List<Map<String, dynamic>> records;
+    try {
+      records = await (_voiceDetailLoader ?? _defaultDouyuVoiceDetailLoader)(
+        roomId,
+        missing,
+        danmakuArgs.cookie,
+      );
+    } catch (e) {
+      CoreLog.error(e);
+      return cards;
+    }
+    if (records.isEmpty) return cards;
+    final byId = <String, Map<String, dynamic>>{};
+    for (final item in records) {
+      final id = (item["voiceRecordId"] ?? item["vrId"])?.toString() ?? "";
+      if (id.isEmpty) continue;
+      final recordRoom = item["rid"]?.toString() ?? "";
+      if (recordRoom.isNotEmpty && recordRoom != roomId) continue;
+      byId[id] = item;
+    }
+    return cards.map((card) {
+      final record = byId[card.id];
+      if (record == null) return card;
+      final text = record["content"]?.toString().trim() ?? "";
+      if (text.isEmpty) return card;
+      return _cardFromVoiceDetail(card, record, text);
+    }).toList();
   }
 
   LiveSuperChatMessage? _createVoiceCard({
@@ -1215,11 +1449,16 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
         if (map == null || !_matchesVoiceRoom(map)) continue;
         final id = (map["voiceRecordId"] ?? map["vrId"])?.toString() ?? "";
         if (id.isEmpty || ids.contains(id)) continue;
+        final rawContent = map["content"]?.toString();
         final card = _createVoiceCard(
           id: id,
           userName: _voiceUserName(map),
           face: _voiceFace(map),
-          text: map["content"]?.toString() ?? "",
+          // 缺 content（或为空串）的队列项交给详情接口补全；显式空白正文
+          // 仍视为损坏数据丢弃，保持原有队列过滤语义。
+          text: rawContent == null || rawContent.isEmpty
+              ? _voiceText(map)
+              : rawContent,
           price: _voicePriceYuan(map),
           expiresAt: _voiceEndTime({
             ...map,
@@ -1490,6 +1729,71 @@ class DouyuDanmaku implements LiveDanmaku, LiveDanmakuSenderControl {
       default:
         return LiveMessageColor.white;
     }
+  }
+}
+
+/// 官方 H5 获取语音弹幕完整内容/用户信息的接口。
+/// 先取 CSRF cookie（acf_ccn），再以表单携带 ctn 调用 batchVoiceDetail。
+Future<List<Map<String, dynamic>>> _defaultDouyuVoiceDetailLoader(
+  String roomId,
+  List<String> recordIds,
+  String cookie,
+) async {
+  if (roomId.isEmpty || recordIds.isEmpty) return const [];
+  final client = core_http.HttpClient.instance;
+  final referer = "https://www.douyu.com/$roomId";
+  final headers = <String, dynamic>{
+    "referer": referer,
+    "user-agent": DouyuSite.kUserAgent,
+    "X-Requested-With": "XMLHttpRequest",
+  };
+  String? ccn;
+  try {
+    final csrf = await client.getRaw(
+      "https://www.douyu.com/curl/csrfNlApi/getCsrfCookie",
+      header: headers,
+    );
+    for (final raw in csrf.setCookies) {
+      for (final part in raw.split(";")) {
+        final trimmed = part.trim();
+        if (trimmed.startsWith("acf_ccn=")) {
+          ccn = trimmed.substring("acf_ccn=".length);
+          break;
+        }
+      }
+      if (ccn != null && ccn.isNotEmpty) break;
+    }
+  } catch (e) {
+    CoreLog.d("斗鱼语音弹幕：获取 CSRF 失败 ${LogSanitizer.text(e)}");
+  }
+  if (ccn == null || ccn.isEmpty) return const [];
+  // 丢弃旧 cookie 里可能过期的 acf_ccn，只带本次拿到的值。
+  final cookieParts = cookie
+      .split(";")
+      .map((part) => part.trim())
+      .where((part) => part.isNotEmpty && !part.startsWith("acf_ccn="))
+      .toList();
+  cookieParts.add("acf_ccn=$ccn");
+  try {
+    final result = await client.postJson(
+      "https://www.douyu.com/japi/revenuenc/web/voiceDanmu/play/batchVoiceDetail",
+      data: {"rid": roomId, "recordIdList": recordIds.join(","), "ctn": ccn},
+      header: {...headers, "cookie": cookieParts.join("; ")},
+      formUrlEncoded: true,
+    );
+    if (result is! Map || result["error"]?.toString() != "0") {
+      return const [];
+    }
+    final data = result["data"];
+    final list = data is Map ? data["recordList"] : null;
+    if (list is! List) return const [];
+    return list
+        .whereType<Map>()
+        .map((item) => item.map((k, v) => MapEntry(k.toString(), v)))
+        .toList();
+  } catch (e) {
+    CoreLog.d("斗鱼语音弹幕：获取详情失败 ${LogSanitizer.text(e)}");
+    return const [];
   }
 }
 

@@ -163,20 +163,28 @@ void main() {
       expect(_ids(messages), ['shared', 'next']);
     });
 
-    test('官方表情chatmsg缺少dms仍显示，但字段不完整的包仍过滤', () {
+    test('缺少dms的串房/阴间弹幕被过滤，带dms的官方表情仍显示', () {
       final emojiChat = _packet(danmaku, {
         'type': 'chatmsg',
+        'dms': '4',
         'col': '0',
         'uid': 'official-app-user',
         'nn': '官方App观众',
         'txt': '[弱鸡草帽]',
+      });
+      final crossRoomChat = _packet(danmaku, {
+        'type': 'chatmsg',
+        'rid': '12306',
+        'uid': 'cross-room-user',
+        'nn': '隔壁房间观众',
+        'txt': '闪现躲那个可以啊',
       });
       final malformedChat = _packet(danmaku, {
         'type': 'chatmsg',
         'dms': '1',
         'txt': 'missing user identity',
       });
-      danmaku.decodeMessage([...malformedChat, ...emojiChat]);
+      danmaku.decodeMessage([...malformedChat, ...crossRoomChat, ...emojiChat]);
       expect(messages, hasLength(1));
       expect(messages.single.userName, '官方App观众');
       expect(messages.single.message, '[弱鸡草帽]');

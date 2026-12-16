@@ -602,8 +602,10 @@ class DouyuSite implements LiveSite {
       );
     }
     final parser = DouyuDanmaku()
-      ..danmakuArgs = DouyuDanmakuArgs(roomId: roomId);
-    return parser.parseSuperChatQueue(result["data"]);
+      ..danmakuArgs = DouyuDanmakuArgs(roomId: roomId, cookie: cookie);
+    final cards = parser.parseSuperChatQueue(result["data"]);
+    // 官方队列项可能只带记录 ID、不带语音转写正文；与 H5 一样按 ID 拉详情补全。
+    return parser.fillVoiceCardDetails(cards);
   }
 }
 

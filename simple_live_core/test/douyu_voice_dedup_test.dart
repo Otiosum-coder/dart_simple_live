@@ -84,7 +84,11 @@ void main() {
     elapsed = Duration.zero;
     now = DateTime.utc(2026, 11, 27, 12, 0, 0, 500);
     messages = <LiveMessage>[];
-    danmaku = DouyuDanmaku(voiceDedupNow: () => elapsed, voiceNow: () => now);
+    danmaku = DouyuDanmaku(
+      voiceDedupNow: () => elapsed,
+      voiceNow: () => now,
+      voiceDetailLoader: (_, __, ___) async => const [],
+    );
     danmaku.danmakuArgs = DouyuDanmakuArgs(roomId: '12306');
     danmaku.onMessage = messages.add;
   });
@@ -250,10 +254,7 @@ void main() {
     test('语音占位收到同 ID 真实正文后升级，后续消息仍去重', () {
       _voice(danmaku, 'late-transcript', text: null);
       expect(messages, hasLength(1));
-      expect(
-        (messages.single.data as LiveSuperChatMessage).message,
-        '（语音弹幕）',
-      );
+      expect((messages.single.data as LiveSuperChatMessage).message, '（语音弹幕）');
 
       _comm(danmaku, 'late-transcript', text: '真实语音识别正文');
       expect(messages, hasLength(2));
@@ -380,6 +381,145 @@ void main() {
         paid.endTime.difference(paid.startTime),
         const Duration(seconds: 90),
       );
+    });
+  });
+
+  group('斗鱼语音弹幕详情补全', () {
+    Map<String, dynamic> detail(
+      String id, {
+      String content = '真实语音识别正文',
+      String roomId = '12306',
+    }) => {
+      'voiceRecordId': id,
+      'rid': roomId,
+      'userNick': '详情昵称',
+      'userIcon': 'avatar/default/15',
+      'content': content,
+      'price': 10000,
+      'realPrice': 10000,
+      'hoverTime': 60,
+      'expireAt': 1800000000,
+    };
+
+    test('占位卡片按记录 ID 拉详情补全正文，并保留原卡片颜色与截止时间', () async {
+      final calls = <List<String>>[];
+      final localMessages = <LiveMessage>[];
+      final d = DouyuDanmaku(
+        voiceDedupNow: () => elapsed,
+        voiceNow: () => now,
+        voiceDetailLoader: (roomId, ids, cookie) async {
+          calls.add(List<String>.from(ids));
+          expect(roomId, '12306');
+          return [detail(ids.single)];
+        },
+      );
+      d.danmakuArgs = DouyuDanmakuArgs(roomId: '12306', cookie: 'acf_uid=1');
+      d.onMessage = localMessages.add;
+      try {
+        _voice(d, 'voice-detail', text: null, cents: 10000);
+        expect(localMessages, hasLength(1));
+        final placeholder = localMessages.single.data as LiveSuperChatMessage;
+        expect(placeholder.message, '（语音弹幕）');
+
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(calls, [
+          ['voice-detail'],
+        ]);
+        expect(localMessages, hasLength(2));
+        final upgraded = localMessages.last.data as LiveSuperChatMessage;
+        expect(upgraded.id, 'voice-detail');
+        expect(upgraded.message, '真实语音识别正文');
+        expect(upgraded.userName, placeholder.userName);
+        expect(upgraded.price, placeholder.price);
+        expect(upgraded.startTime, placeholder.startTime);
+        expect(upgraded.endTime, placeholder.endTime);
+        expect(upgraded.backgroundColor, placeholder.backgroundColor);
+        expect(
+          upgraded.backgroundBottomColor,
+          placeholder.backgroundBottomColor,
+        );
+      } finally {
+        await d.stop();
+      }
+    });
+
+    test('详情返回别的房间记录时忽略，不把串房正文升级到当前卡片', () async {
+      final localMessages = <LiveMessage>[];
+      final d = DouyuDanmaku(
+        voiceDedupNow: () => elapsed,
+        voiceNow: () => now,
+        voiceDetailLoader: (roomId, ids, cookie) async => [
+          detail(ids.single, roomId: '999'),
+        ],
+      );
+      d.danmakuArgs = DouyuDanmakuArgs(roomId: '12306');
+      d.onMessage = localMessages.add;
+      try {
+        _voice(d, 'foreign-detail', text: null);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(localMessages, hasLength(1));
+        expect(
+          (localMessages.single.data as LiveSuperChatMessage).message,
+          '（语音弹幕）',
+        );
+      } finally {
+        await d.stop();
+      }
+    });
+
+    test('voice_trlt mtype=3 带正文时升级占位卡片', () async {
+      final localMessages = <LiveMessage>[];
+      final d = DouyuDanmaku(
+        voiceDedupNow: () => elapsed,
+        voiceNow: () => now,
+        voiceDetailLoader: (_, __, ___) async => const [],
+      );
+      d.danmakuArgs = DouyuDanmakuArgs(roomId: '12306');
+      d.onMessage = localMessages.add;
+      try {
+        _voice(d, 'mtype3-text', text: null);
+        expect(localMessages, hasLength(1));
+        await Future<void>.delayed(Duration.zero);
+        _voice(d, 'mtype3-text', text: '转写完成', mtype: 3);
+        expect(localMessages, hasLength(2));
+        expect(
+          (localMessages.last.data as LiveSuperChatMessage).message,
+          '转写完成',
+        );
+      } finally {
+        await d.stop();
+      }
+    });
+
+    test('voice_trlt mtype=3 不带正文时重新拉详情补全', () async {
+      var calls = 0;
+      final localMessages = <LiveMessage>[];
+      final d = DouyuDanmaku(
+        voiceDedupNow: () => elapsed,
+        voiceNow: () => now,
+        voiceDetailLoader: (roomId, ids, cookie) async {
+          calls++;
+          if (calls == 1) return const [];
+          return [detail(ids.single, content: '稍后拿到的转写')];
+        },
+      );
+      d.danmakuArgs = DouyuDanmakuArgs(roomId: '12306');
+      d.onMessage = localMessages.add;
+      try {
+        _voice(d, 'mtype3-refetch', text: null);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(calls, 1);
+        _voice(d, 'mtype3-refetch', text: null, mtype: 3);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(calls, 2);
+        expect(localMessages, hasLength(2));
+        expect(
+          (localMessages.last.data as LiveSuperChatMessage).message,
+          '稍后拿到的转写',
+        );
+      } finally {
+        await d.stop();
+      }
     });
   });
 }
