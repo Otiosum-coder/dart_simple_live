@@ -258,10 +258,8 @@ class _EmbeddedVideoState extends State<_EmbeddedVideo>
 }
 
 class MultiLivePlaybackSettings extends StatefulWidget {
-  const MultiLivePlaybackSettings(
-      {super.key, required this.room, this.showStreamSettings = true});
+  const MultiLivePlaybackSettings({super.key, required this.room});
   final LiveRoomController room;
-  final bool showStreamSettings;
 
   @override
   State<MultiLivePlaybackSettings> createState() =>
@@ -286,61 +284,40 @@ class _MultiLivePlaybackSettingsState extends State<MultiLivePlaybackSettings> {
   @override
   Widget build(BuildContext context) => Obx(() {
         final room = widget.room;
-        final settings = AppSettingsController.instance;
-        final scaleMode = settings.scaleMode.value;
         return ListView(children: [
           ListTile(
-              title: const Text('画面尺寸'),
-              subtitle: const Text('与普通直播共用'),
-              trailing: DropdownButton<int>(
-                  key: const ValueKey('multi-live-scale-mode'),
-                  value: scaleMode,
-                  items: const [
-                    DropdownMenuItem(value: 0, child: Text('适应')),
-                    DropdownMenuItem(value: 1, child: Text('拉伸')),
-                    DropdownMenuItem(value: 2, child: Text('铺满')),
-                    DropdownMenuItem(value: 3, child: Text('16:9')),
-                    DropdownMenuItem(value: 4, child: Text('4:3')),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) settings.setScaleMode(value);
-                  })),
-          if (widget.showStreamSettings) ...[
-            const Divider(),
+              title: const Text('清晰度'),
+              subtitle: Text(room.currentQualityInfo.value.isEmpty
+                  ? '暂无可选清晰度'
+                  : room.currentQualityInfo.value)),
+          for (var i = 0; i < room.qualites.length; i++)
             ListTile(
-                title: const Text('清晰度'),
-                subtitle: Text(room.currentQualityInfo.value.isEmpty
-                    ? '暂无可选清晰度'
-                    : room.currentQualityInfo.value)),
-            for (var i = 0; i < room.qualites.length; i++)
-              ListTile(
-                title: Text(room.qualites[i].quality),
-                selected: room.currentQuality == i,
-                trailing:
-                    room.currentQuality == i ? const Icon(Icons.check) : null,
-                onTap: _changing ? null : () => _changeQuality(i),
-              ),
-            const Divider(),
+              title: Text(room.qualites[i].quality),
+              selected: room.currentQuality == i,
+              trailing:
+                  room.currentQuality == i ? const Icon(Icons.check) : null,
+              onTap: _changing ? null : () => _changeQuality(i),
+            ),
+          const Divider(),
+          ListTile(
+              title: const Text('线路'),
+              subtitle: Text(room.currentLineInfo.value.isEmpty
+                  ? '暂无可选线路'
+                  : room.currentLineInfo.value)),
+          for (var i = 0; i < room.playUrls.length; i++)
             ListTile(
-                title: const Text('线路'),
-                subtitle: Text(room.currentLineInfo.value.isEmpty
-                    ? '暂无可选线路'
-                    : room.currentLineInfo.value)),
-            for (var i = 0; i < room.playUrls.length; i++)
-              ListTile(
-                title: Text(room.lineLabel(i)),
-                selected: room.currentLineIndex == i,
-                trailing:
-                    room.currentLineIndex == i ? const Icon(Icons.check) : null,
-                onTap: _changing
-                    ? null
-                    : () {
-                        if (i < room.playUrls.length) {
-                          room.changePlayLine(i, fromUser: true);
-                        }
-                      },
-              ),
-          ],
+              title: Text(room.lineLabel(i)),
+              selected: room.currentLineIndex == i,
+              trailing:
+                  room.currentLineIndex == i ? const Icon(Icons.check) : null,
+              onTap: _changing
+                  ? null
+                  : () {
+                      if (i < room.playUrls.length) {
+                        room.changePlayLine(i, fromUser: true);
+                      }
+                    },
+            ),
         ]);
       });
 }

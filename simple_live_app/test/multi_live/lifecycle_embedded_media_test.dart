@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/player_scale_mode_selector.dart';
 import 'package:simple_live_app/modules/multi_live/widgets/multi_live_mobile_controls.dart';
 import 'package:simple_live_app/modules/multi_live/integration/multi_live_media.dart';
 
@@ -122,12 +123,17 @@ Future<_TestRoom> _mount(WidgetTester tester, {bool autoPause = false}) async {
 }
 
 void main() {
-  testWidgets('手机横屏画面设置侧栏不重复显示清晰度和线路', (tester) async {
+  testWidgets('竖向内嵌房间可打开共享的画面尺寸设置', (tester) async {
     final room = await _mount(tester);
     final model = _FullscreenModel(room);
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
-        body: MultiLiveMobileControls(model: model, roomId: 'room0'),
+        body: Stack(
+          children: [
+            MultiLiveMedia(room: room),
+            MultiLiveMobileControls(model: model, roomId: 'room0'),
+          ],
+        ),
       ),
     ));
     try {
@@ -137,17 +143,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       await tester
           .tap(find.byKey(const ValueKey('mobile-fullscreen-settings')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('multi-live-playback-settings-panel')),
-          findsOneWidget);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('画面设置'), findsOneWidget);
       expect(find.text('画面尺寸'), findsOneWidget);
-      expect(find.text('清晰度'), findsNothing);
-      expect(find.text('线路'), findsNothing);
+      expect(find.byType(RadioListTile<int>), findsNWidgets(5));
+      await tester.tap(find.widgetWithText(RadioListTile<int>, '4:3'));
+      await tester.pump();
+      expect(AppSettingsController.instance.scaleMode.value, 4);
+      expect(tester.widget<Video>(find.byType(Video)).aspectRatio, 4 / 3);
       await tester.tap(find.byTooltip('关闭设置'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('multi-live-playback-settings-panel')),
-          findsNothing);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('画面设置'), findsNothing);
       expect(model.maximizedRoomId, 'room0');
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
@@ -161,31 +169,29 @@ void main() {
       (tester) async {
     final room = await _mount(tester);
     final videoController = tester.widget<Video>(find.byType(Video)).controller;
-    const dropdownKey = ValueKey('multi-live-scale-mode');
     await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-            body: Column(children: [
-      Expanded(child: MultiLiveMedia(room: room)),
-      Expanded(child: MultiLivePlaybackSettings(room: room)),
-    ]))));
-    // The split-room settings keep quality and line selection; only the
-    // mobile fullscreen panel hides these controls because its bottom bar
+      home: Scaffold(
+        body: Row(children: [
+          Expanded(child: MultiLiveMedia(room: room)),
+          const Expanded(child: PlayerScaleModeSelector()),
+          Expanded(child: MultiLivePlaybackSettings(room: room)),
+        ]),
+      ),
+    ));
+    // The split-room settings keep quality and line selection. The mobile
+    // fullscreen panel hides them because its bottom bar
     // already provides them.
     expect(find.text('清晰度'), findsOneWidget);
     expect(find.text('线路'), findsOneWidget);
+    expect(find.text('画面尺寸'), findsNothing);
+    expect(find.byType(PlayerScaleModeSelector), findsOneWidget);
     final mountedState = tester.state<VideoState>(find.byType(Video));
     // Start observing after adding the settings alongside the existing media.
     expect(tester.widget<Video>(find.byType(Video)).controller,
         same(videoController));
     for (final mode in [(4, '4:3'), (0, '适应'), (1, '拉伸')]) {
-      await tester.tap(find.byKey(dropdownKey));
-      // The mocked live video keeps a loading spinner active; only advance
-      // the dropdown transition instead of waiting for every animation to stop.
+      await tester.tap(find.widgetWithText(RadioListTile<int>, mode.$2));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text(mode.$2).last);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
       expect(AppSettingsController.instance.scaleMode.value, mode.$1);
       final video = tester.widget<Video>(find.byType(Video));
       expect(video.fit, mode.$1 == 1 ? BoxFit.fill : BoxFit.contain);

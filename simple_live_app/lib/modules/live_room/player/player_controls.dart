@@ -12,6 +12,7 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/player_scale_mode_selector.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/follow_service.dart';
@@ -936,56 +937,9 @@ void showPlayerSettings(LiveRoomController controller) {
     title: "设置",
     width: 320,
     useSystem: true,
-    child: Obx(
-      () => RadioGroup(
-        groupValue: AppSettingsController.instance.scaleMode.value,
-        onChanged: (e) {
-          AppSettingsController.instance.setScaleMode(e ?? 0);
-          controller.updateScaleMode();
-        },
-        child: ListView(
-          padding: AppStyle.edgeInsetsV12,
-          children: [
-            Padding(
-              padding: AppStyle.edgeInsetsH16,
-              child: Text(
-                "画面尺寸",
-                style: Get.textTheme.titleMedium,
-              ),
-            ),
-            const RadioListTile(
-              value: 0,
-              contentPadding: AppStyle.edgeInsetsH4,
-              title: Text("适应"),
-              visualDensity: VisualDensity.compact,
-            ),
-            const RadioListTile(
-              value: 1,
-              contentPadding: AppStyle.edgeInsetsH4,
-              title: Text("拉伸"),
-              visualDensity: VisualDensity.compact,
-            ),
-            const RadioListTile(
-              value: 2,
-              contentPadding: AppStyle.edgeInsetsH4,
-              title: Text("铺满"),
-              visualDensity: VisualDensity.compact,
-            ),
-            const RadioListTile(
-              value: 3,
-              contentPadding: AppStyle.edgeInsetsH4,
-              title: Text("16:9"),
-              visualDensity: VisualDensity.compact,
-            ),
-            const RadioListTile(
-              value: 4,
-              contentPadding: AppStyle.edgeInsetsH4,
-              title: Text("4:3"),
-              visualDensity: VisualDensity.compact,
-            ),
-          ],
-        ),
-      ),
+    child: PlayerScaleModeSelector(
+      showHeading: true,
+      onChanged: (_) => controller.updateScaleMode(),
     ),
   );
 }

@@ -7,6 +7,7 @@ import 'package:simple_live_app/modules/mine/history/history_controller.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
 import 'package:simple_live_app/widgets/page_grid_view.dart';
+import 'package:simple_live_app/widgets/platform_count_filter_chip.dart';
 
 class HistoryPage extends GetView<HistoryController> {
   const HistoryPage({Key? key}) : super(key: key);
@@ -154,52 +155,14 @@ class HistoryPage extends GetView<HistoryController> {
     required String name,
     required String logo,
   }) {
-    var theme = Theme.of(context);
     return Obx(
       () {
-        var selected = controller.siteFilter.value == siteId;
-        var count = controller.counts[siteId] ?? 0;
-        return InkWell(
-          borderRadius: AppStyle.radius24,
-          onTap: () {
-            controller.setSiteFilter(siteId);
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              borderRadius: AppStyle.radius24,
-              border: Border.all(
-                color: selected
-                    ? theme.colorScheme.primary
-                    : theme.dividerColor,
-              ),
-              color: selected
-                  ? theme.colorScheme.primary.withValues(alpha: 0.15)
-                  : Colors.transparent,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (logo.isNotEmpty) ...[
-                  Image.asset(logo, width: 16),
-                  AppStyle.hGap4,
-                ],
-                Text(
-                  name,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: selected ? theme.colorScheme.primary : null,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                  ),
-                ),
-                AppStyle.hGap4,
-                Text(
-                  count.toString(),
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
-              ],
-            ),
-          ),
+        return PlatformCountFilterChip(
+          name: name,
+          logo: logo,
+          count: controller.counts[siteId] ?? 0,
+          selected: controller.siteFilter.value == siteId,
+          onTap: () => controller.setSiteFilter(siteId),
         );
       },
     );

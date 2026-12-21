@@ -12,6 +12,7 @@ import 'package:simple_live_app/widgets/filter_button.dart';
 import 'package:simple_live_app/widgets/follow_management_sheet.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/page_grid_view.dart';
+import 'package:simple_live_app/widgets/platform_count_filter_chip.dart';
 
 class FollowUserPage extends GetView<FollowUserController> {
   const FollowUserPage({Key? key}) : super(key: key);
@@ -198,66 +199,17 @@ class FollowUserPage extends GetView<FollowUserController> {
   }
 
   /// 平台筛选胶囊
-  Widget buildPlatformChip(BuildContext context, FollowPlatformFilter option) {
-    var theme = Theme.of(context);
-    return Obx(
-      () {
-        var selected = controller.platformFilter.value == option.siteId;
-        return InkWell(
-          borderRadius: AppStyle.radius24,
-          onTap: () {
-            controller.setPlatformFilter(option.siteId);
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              borderRadius: AppStyle.radius24,
-              border: Border.all(
-                color:
-                    selected ? theme.colorScheme.primary : theme.dividerColor,
-              ),
-              color: selected
-                  ? theme.colorScheme.primary.withValues(alpha: 0.15)
-                  : Colors.transparent,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (option.logo.isNotEmpty) ...[
-                  Image.asset(option.logo, width: 16),
-                  AppStyle.hGap4,
-                ],
-                Text(
-                  option.name,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: selected ? theme.colorScheme.primary : null,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                  ),
-                ),
-                AppStyle.hGap4,
-                Text(
-                  option.count.toString(),
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
-                if (option.liveCount > 0) ...[
-                  AppStyle.hGap4,
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: const BoxDecoration(
-                      color: Colors.green,
-                      borderRadius: BorderRadius.all(Radius.circular(3)),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
+  Widget buildPlatformChip(BuildContext context, FollowPlatformFilter option) =>
+      Obx(() {
+        return PlatformCountFilterChip(
+          name: option.name,
+          logo: option.logo,
+          count: option.count,
+          liveCount: option.liveCount,
+          selected: controller.platformFilter.value == option.siteId,
+          onTap: () => controller.setPlatformFilter(option.siteId),
         );
-      },
-    );
-  }
+      });
 
   Widget buildFilterOption(BuildContext context, FollowFilterOption option) {
     final selected = controller.filterMode.value.key == option.key;

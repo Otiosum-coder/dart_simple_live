@@ -29,6 +29,7 @@ import 'package:simple_live_app/services/huya_account_service.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/player_scale_mode_selector.dart';
 import 'player/delay/room_playback_delay.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
 import 'package:simple_live_app/services/db_service.dart';
@@ -2007,44 +2008,8 @@ class LiveRoomController extends PlayerController
     if (embedded || _roomClosing) return;
     Utils.showBottomSheet(
       title: "画面尺寸",
-      child: Obx(
-        () => RadioGroup(
-          groupValue: AppSettingsController.instance.scaleMode.value,
-          onChanged: (e) {
-            AppSettingsController.instance.setScaleMode(e ?? 0);
-            updateScaleMode();
-          },
-          child: ListView(
-            padding: AppStyle.edgeInsetsV12,
-            children: const [
-              RadioListTile(
-                value: 0,
-                title: Text("适应"),
-                visualDensity: VisualDensity.compact,
-              ),
-              RadioListTile(
-                value: 1,
-                title: Text("拉伸"),
-                visualDensity: VisualDensity.compact,
-              ),
-              RadioListTile(
-                value: 2,
-                title: Text("铺满"),
-                visualDensity: VisualDensity.compact,
-              ),
-              RadioListTile(
-                value: 3,
-                title: Text("16:9"),
-                visualDensity: VisualDensity.compact,
-              ),
-              RadioListTile(
-                value: 4,
-                title: Text("4:3"),
-                visualDensity: VisualDensity.compact,
-              ),
-            ],
-          ),
-        ),
+      child: PlayerScaleModeSelector(
+        onChanged: (_) => updateScaleMode(),
       ),
     );
   }

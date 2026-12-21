@@ -15,11 +15,11 @@ import 'package:simple_live_app/modules/live_room/player/player_controls.dart'
         showDanmakuSettings,
         showLinesInfo,
         showQualitesInfo;
+import 'package:simple_live_app/modules/live_room/player/player_scale_mode_selector.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/danmaku_input_bar.dart';
 
-import '../integration/multi_live_playback_settings.dart';
 import '../session/multi_live_room_spec.dart';
 
 import 'multi_live_room_tile.dart' show runMultiLiveAction;
@@ -377,6 +377,46 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
     action();
   }
 
+  Future<void> _showScaleSettings() async {
+    await _showSidePanel<void>((context) {
+      final width = MediaQuery.sizeOf(context).width;
+      return Align(
+        alignment: Alignment.centerRight,
+        child: SizedBox(
+          width: width < 360 ? width : 360,
+          height: double.infinity,
+          child: Material(
+            color: const Color(0xff1c1c1e),
+            child: SafeArea(
+              left: false,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(left: 16, right: 8),
+                    child: Row(
+                      children: [
+                        const Expanded(child: Text('画面设置')),
+                        IconButton(
+                          tooltip: '关闭设置',
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  const Expanded(
+                    child: PlayerScaleModeSelector(showHeading: true),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   double _normalizedVolume(double value) =>
       value.isFinite ? value.clamp(0, 100).toDouble() : 100;
 
@@ -511,11 +551,7 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
                     IconButton(
                         key: const ValueKey('mobile-fullscreen-settings'),
                         tooltip: '画面设置',
-                        onPressed: () => _action(() async {
-                              await _showSidePanel<void>((_) =>
-                                  MultiLivePlaybackSettingsPanel(
-                                      room: controller));
-                            }),
+                        onPressed: () => _action(_showScaleSettings),
                         icon: const Icon(Icons.more_horiz,
                             color: Colors.white, size: 24)),
                   ]),

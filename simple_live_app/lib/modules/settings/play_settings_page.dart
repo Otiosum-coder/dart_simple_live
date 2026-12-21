@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/player_scale_mode_selector.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_menu.dart';
 import 'package:simple_live_app/widgets/settings/settings_number.dart';
@@ -86,13 +87,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
                   () => SettingsMenu<int>(
                     title: "画面尺寸",
                     value: controller.scaleMode.value,
-                    valueMap: const {
-                      0: "适应",
-                      1: "拉伸",
-                      2: "铺满",
-                      3: "16:9",
-                      4: "4:3",
-                    },
+                    valueMap: PlayerScaleModeSelector.options,
                     onChanged: (e) {
                       controller.setScaleMode(e);
                     },
