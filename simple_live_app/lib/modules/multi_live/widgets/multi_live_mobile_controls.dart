@@ -28,7 +28,7 @@ import 'multi_live_view_model.dart';
 /// Controls the enlarged room without owning or moving any player.
 ///
 /// 外观与普通直播全屏共用 [buildFullscreenTopBar] / [buildFullscreenBottomBar] /
-/// [buildLockButton]。播放设置复用多开面板，弹幕、清晰度和线路继续使用普通直播控件。
+/// [buildLockButton]。右上角设置只放画面尺寸；弹幕、清晰度和线路继续使用普通直播控件。
 class MultiLiveMobileControls extends StatefulWidget {
   const MultiLiveMobileControls(
       {super.key, required this.model, required this.roomId});
@@ -45,6 +45,11 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
   Route<dynamic>? _panelRoute;
   final _refreshingFollows = false.obs;
   final _followError = RxnString();
+  String? _volumeDragRoomId;
+  double _volumeDragStartY = 0;
+  double _volumeDragStartValue = 100;
+  double _volumeDragValue = 100;
+  bool _volumeDragging = false;
 
   MultiLiveTileData? get _room => widget.model.maximizedRoomId == widget.roomId
       ? widget.model.rooms.where((room) => room.id == widget.roomId).firstOrNull
@@ -372,6 +377,59 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
     action();
   }
 
+  double _normalizedVolume(double value) =>
+      value.isFinite ? value.clamp(0, 100).toDouble() : 100;
+
+  void _startVolumeDrag(DragStartDetails details) {
+    final room = _room;
+    if (room == null || _controller?.lockControlsState.value == true) return;
+    _keepControls();
+    _volumeDragRoomId = room.id;
+    _volumeDragStartY = details.globalPosition.dy;
+    _volumeDragStartValue = _normalizedVolume(room.volume);
+    setState(() {
+      _volumeDragValue = _volumeDragStartValue;
+      _volumeDragging = true;
+    });
+  }
+
+  void _updateVolumeDrag(DragUpdateDetails details) {
+    final roomId = _volumeDragRoomId;
+    if (roomId == null ||
+        roomId != widget.roomId ||
+        _controller?.lockControlsState.value == true ||
+        !_isRoomOpen(roomId)) {
+      return;
+    }
+
+    final height = MediaQuery.sizeOf(context).height;
+    if (height <= 0) return;
+    // Like the standard player: a half-screen vertical travel covers 0–100%.
+    final change =
+        (_volumeDragStartY - details.globalPosition.dy) / (height * .5) * 100;
+    final raw = (_volumeDragStartValue + change).clamp(0, 100).toDouble();
+    final value = ((raw / 5).round() * 5).toDouble();
+    if (value == _volumeDragValue) return;
+    setState(() => _volumeDragValue = value);
+    unawaited(_setRoomVolume(roomId, value));
+  }
+
+  bool _isRoomOpen(String id) =>
+      widget.model.rooms.any((room) => room.id == id);
+
+  Future<void> _setRoomVolume(String id, double value) =>
+      runMultiLiveAction(context, () async {
+        if (_isRoomOpen(id)) await widget.model.setVolume(id, value);
+      });
+
+  void _endVolumeDrag() {
+    if (!_volumeDragging) return;
+    _volumeDragRoomId = null;
+    _volumeDragStartValue = _volumeDragValue;
+    setState(() => _volumeDragging = false);
+    _keepControls();
+  }
+
   void _exitFullscreen() {
     _keepControls();
     widget.model.maximizeRoom(null);
@@ -411,6 +469,7 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
         }
         final model = widget.model;
         final padding = MediaQuery.paddingOf(context);
+        final size = MediaQuery.sizeOf(context);
         final mobile = Platform.isAndroid || Platform.isIOS;
         return Stack(fit: StackFit.expand, children: [
           GestureDetector(
@@ -451,7 +510,7 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
                         icon: const Icon(Icons.window, color: Colors.white)),
                     IconButton(
                         key: const ValueKey('mobile-fullscreen-settings'),
-                        tooltip: '设置',
+                        tooltip: '画面设置',
                         onPressed: () => _action(() async {
                               await _showSidePanel<void>((_) =>
                                   MultiLivePlaybackSettingsPanel(
@@ -556,6 +615,20 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
                               color: Colors.white)),
                     ],
                   ]),
+              Positioned(
+                  key: const ValueKey('mobile-fullscreen-volume-gesture'),
+                  top: size.height * .25,
+                  bottom: size.height * .25,
+                  right: 0,
+                  width: size.width * .5,
+                  child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: controller.onTap,
+                      onVerticalDragStart: _startVolumeDrag,
+                      onVerticalDragUpdate: _updateVolumeDrag,
+                      onVerticalDragEnd: (_) => _endVolumeDrag(),
+                      onVerticalDragCancel: _endVolumeDrag,
+                      child: const SizedBox.expand())),
               // 右侧锁定
               AnimatedPositioned(
                   top: 0,
@@ -570,6 +643,19 @@ class _MultiLiveMobileControlsState extends State<MultiLiveMobileControls> {
                   left: visible ? padding.left + 12 : -(64 + padding.right),
                   duration: const Duration(milliseconds: 200),
                   child: buildLockButton(controller)),
+              if (_volumeDragging)
+                IgnorePointer(
+                    child: Center(
+                        child: Container(
+                            key: const ValueKey(
+                                'mobile-fullscreen-volume-feedback'),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                                color: Colors.black87,
+                                borderRadius: BorderRadius.circular(12)),
+                            child: Text('当前房间音量 ${_volumeDragValue.round()}%',
+                                style: const TextStyle(
+                                    fontSize: 18, color: Colors.white))))),
             ]);
           }),
         ]);

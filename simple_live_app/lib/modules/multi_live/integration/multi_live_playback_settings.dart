@@ -28,7 +28,7 @@ class MultiLivePlaybackSettingsPanel extends StatelessWidget {
                   padding: const EdgeInsets.only(left: 16, right: 8),
                   child: Row(
                     children: [
-                      const Expanded(child: Text('播放设置')),
+                      const Expanded(child: Text('画面设置')),
                       IconButton(
                         tooltip: '关闭设置',
                         onPressed: () => Navigator.of(context).pop(),
@@ -38,7 +38,9 @@ class MultiLivePlaybackSettingsPanel extends StatelessWidget {
                   ),
                 ),
                 const Divider(height: 1),
-                Expanded(child: MultiLivePlaybackSettings(room: room)),
+                Expanded(
+                    child: MultiLivePlaybackSettings(
+                        room: room, showStreamSettings: false)),
               ],
             ),
           ),

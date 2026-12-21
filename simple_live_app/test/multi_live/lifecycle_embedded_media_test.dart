@@ -122,7 +122,7 @@ Future<_TestRoom> _mount(WidgetTester tester, {bool autoPause = false}) async {
 }
 
 void main() {
-  testWidgets('手机横屏播放设置侧栏可以打开和关闭', (tester) async {
+  testWidgets('手机横屏画面设置侧栏不重复显示清晰度和线路', (tester) async {
     final room = await _mount(tester);
     final model = _FullscreenModel(room);
     await tester.pumpWidget(MaterialApp(
@@ -132,15 +132,18 @@ void main() {
     ));
     try {
       room.isVertical.value = true;
-      await tester.tap(find.byKey(const ValueKey('mobile-fullscreen-touch')));
+      await tester.tapAt(const Offset(200, 300));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      await tester.tap(find.byKey(const ValueKey('mobile-fullscreen-settings')));
+      await tester
+          .tap(find.byKey(const ValueKey('mobile-fullscreen-settings')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('multi-live-playback-settings-panel')),
           findsOneWidget);
-      expect(find.text('清晰度'), findsOneWidget);
-      expect(find.text('线路'), findsOneWidget);
+      expect(find.text('画面设置'), findsOneWidget);
+      expect(find.text('画面尺寸'), findsOneWidget);
+      expect(find.text('清晰度'), findsNothing);
+      expect(find.text('线路'), findsNothing);
       await tester.tap(find.byTooltip('关闭设置'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('multi-live-playback-settings-panel')),
@@ -165,6 +168,11 @@ void main() {
       Expanded(child: MultiLiveMedia(room: room)),
       Expanded(child: MultiLivePlaybackSettings(room: room)),
     ]))));
+    // The split-room settings keep quality and line selection; only the
+    // mobile fullscreen panel hides these controls because its bottom bar
+    // already provides them.
+    expect(find.text('清晰度'), findsOneWidget);
+    expect(find.text('线路'), findsOneWidget);
     final mountedState = tester.state<VideoState>(find.byType(Video));
     // Start observing after adding the settings alongside the existing media.
     expect(tester.widget<Video>(find.byType(Video)).controller,

@@ -258,8 +258,10 @@ class _EmbeddedVideoState extends State<_EmbeddedVideo>
 }
 
 class MultiLivePlaybackSettings extends StatefulWidget {
-  const MultiLivePlaybackSettings({super.key, required this.room});
+  const MultiLivePlaybackSettings(
+      {super.key, required this.room, this.showStreamSettings = true});
   final LiveRoomController room;
+  final bool showStreamSettings;
 
   @override
   State<MultiLivePlaybackSettings> createState() =>
@@ -284,10 +286,6 @@ class _MultiLivePlaybackSettingsState extends State<MultiLivePlaybackSettings> {
   @override
   Widget build(BuildContext context) => Obx(() {
         final room = widget.room;
-        final quality = room.currentQualityInfo.value;
-        final line = room.currentLineInfo.value;
-        final qualities = room.qualites.toList();
-        final lineCount = room.playUrls.length;
         final settings = AppSettingsController.instance;
         final scaleMode = settings.scaleMode.value;
         return ListView(children: [
@@ -307,36 +305,42 @@ class _MultiLivePlaybackSettingsState extends State<MultiLivePlaybackSettings> {
                   onChanged: (value) {
                     if (value != null) settings.setScaleMode(value);
                   })),
-          const Divider(),
-          ListTile(
-              title: const Text('清晰度'),
-              subtitle: Text(quality.isEmpty ? '暂无可选清晰度' : quality)),
-          for (var i = 0; i < qualities.length; i++)
+          if (widget.showStreamSettings) ...[
+            const Divider(),
             ListTile(
-              title: Text(qualities[i].quality),
-              selected: room.currentQuality == i,
-              trailing:
-                  room.currentQuality == i ? const Icon(Icons.check) : null,
-              onTap: _changing ? null : () => _changeQuality(i),
-            ),
-          const Divider(),
-          ListTile(
-              title: const Text('线路'),
-              subtitle: Text(line.isEmpty ? '暂无可选线路' : line)),
-          for (var i = 0; i < lineCount; i++)
+                title: const Text('清晰度'),
+                subtitle: Text(room.currentQualityInfo.value.isEmpty
+                    ? '暂无可选清晰度'
+                    : room.currentQualityInfo.value)),
+            for (var i = 0; i < room.qualites.length; i++)
+              ListTile(
+                title: Text(room.qualites[i].quality),
+                selected: room.currentQuality == i,
+                trailing:
+                    room.currentQuality == i ? const Icon(Icons.check) : null,
+                onTap: _changing ? null : () => _changeQuality(i),
+              ),
+            const Divider(),
             ListTile(
-              title: Text(room.lineLabel(i)),
-              selected: room.currentLineIndex == i,
-              trailing:
-                  room.currentLineIndex == i ? const Icon(Icons.check) : null,
-              onTap: _changing
-                  ? null
-                  : () {
-                      if (i < room.playUrls.length) {
-                        room.changePlayLine(i, fromUser: true);
-                      }
-                    },
-            ),
+                title: const Text('线路'),
+                subtitle: Text(room.currentLineInfo.value.isEmpty
+                    ? '暂无可选线路'
+                    : room.currentLineInfo.value)),
+            for (var i = 0; i < room.playUrls.length; i++)
+              ListTile(
+                title: Text(room.lineLabel(i)),
+                selected: room.currentLineIndex == i,
+                trailing:
+                    room.currentLineIndex == i ? const Icon(Icons.check) : null,
+                onTap: _changing
+                    ? null
+                    : () {
+                        if (i < room.playUrls.length) {
+                          room.changePlayLine(i, fromUser: true);
+                        }
+                      },
+              ),
+          ],
         ]);
       });
 }

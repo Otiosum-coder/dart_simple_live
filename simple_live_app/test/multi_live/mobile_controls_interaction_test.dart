@@ -347,16 +347,17 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
-  testWidgets('横屏控件复用普通全屏入口，窗口在顶栏且不含音量与已播前缀', (tester) async {
+  testWidgets('横屏控件复用普通全屏入口，音量通过右侧手势调节', (tester) async {
     final fixture = await _mount(tester);
     await _enterMobileFullscreen(tester, fixture);
     await _showControls(tester);
 
-    // 顶栏：返回、标题、截图、窗口、设置。
+    // 顶栏：返回、标题、截图、窗口和设置；音量不增加点按入口。
     expect(find.byKey(const ValueKey('mobile-fullscreen-screenshot')),
         findsOneWidget);
     expect(_control('windows'), findsOneWidget);
     expect(_control('settings'), findsOneWidget);
+    expect(_control('volume'), findsNothing);
     expect(find.byIcon(Icons.arrow_back), findsOneWidget);
     expect(find.byTooltip('关注列表'), findsNothing);
     expect(find.byTooltip('观看记录'), findsNothing);
@@ -395,11 +396,34 @@ void main() {
     expect(row.children[4], isA<Spacer>());
     expect(row.children[5], same(tester.widget(_control('quality'))));
     expect(row.children[6], same(tester.widget(_control('line'))));
-    // 音量交给手机系统键；不再有静音按钮、音量滑条和发送图标。
+    // 音量单独作用于当前房间；不显示全局静音按钮和发送图标。
     expect(_control('mute'), findsNothing);
-    expect(_control('volume'), findsNothing);
     expect(_control('send'), findsNothing);
     expect(find.textContaining('已播'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('右侧上下滑动只调节当前放大房间，不依赖点按入口', (tester) async {
+    final model = _RoomModel()..volume.addAll({'room0': 50, 'room1': 90});
+    final fixture = await _mount(tester, model: model);
+    await _enterMobileFullscreen(tester, fixture);
+    // 聊天目标可与画面不同；音量必须跟随当前放大的 room0。
+    model.selectRoom('room1');
+    await _showControls(tester);
+
+    expect(_control('volume-gesture'), findsOneWidget);
+    final drag = await tester.startGesture(const Offset(700, 200));
+    await drag.moveBy(const Offset(0, -20));
+    await tester.pump();
+    await drag.moveBy(const Offset(0, -40));
+    await tester.pump();
+    expect(_control('volume-feedback'), findsOneWidget);
+    expect(model.volume['room0'], greaterThan(50));
+    expect(model.volume['room1'], 90);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(_control('volume'), findsNothing);
+    expect(model.volume['room1'], 90);
     expect(tester.takeException(), isNull);
   });
 
