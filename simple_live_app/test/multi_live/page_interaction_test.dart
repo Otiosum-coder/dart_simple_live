@@ -215,7 +215,8 @@ Future<void> mount(WidgetTester tester, FakeModel model,
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(MaterialApp(
-      theme: ThemeData(useMaterial3: true), home: MultiLivePage(model: model)));
+      theme: ThemeData(useMaterial3: true, platform: TargetPlatform.windows),
+      home: MultiLivePage(model: model)));
   await tester.pumpAndSettle();
 }
 
@@ -350,24 +351,36 @@ void main() {
     expect(model.reloads['room1'], 1);
     expect(model.reloads['room0'], 1);
   });
-  testWidgets('all six presets expose room count eligibility', (tester) async {
-    for (var count = 2; count <= 4; count++) {
-      final model = FakeModel(count);
+  testWidgets(
+      'desktop layout menu offers only selectable presets for its count',
+      (tester) async {
+    for (final count in [2, 3, 4, 5, 6, 7, 8, 9]) {
+      final model = FakeModel(count, maxRooms: count);
       await mount(tester, model);
       await tester.tap(find.byKey(const ValueKey('layout-presets')));
       await tester.pumpAndSettle();
-      final items = tester
-          .widgetList<PopupMenuItem<MultiLiveLayoutPreset>>(
-              find.byType(PopupMenuItem<MultiLiveLayoutPreset>))
-          .toList();
-      expect(items.length, 6);
-      for (final item in items) {
-        expect(item.enabled, item.value!.roomCount == count);
+      final presets = count == 3
+          ? const [
+              MultiLiveLayoutPreset.leftMain,
+              MultiLiveLayoutPreset.topMain,
+            ]
+          : MultiLiveLayouts.presetsForCount(count);
+      for (final preset in MultiLiveLayoutPreset.values) {
+        expect(find.byKey(ValueKey('layout-option:${preset.name}')),
+            presets.contains(preset) ? findsOneWidget : findsNothing);
       }
-      final selected = MultiLiveLayouts.presetsForCount(count).last;
-      await tester.tap(find.text('${selected.label} · ${selected.roomCount}路'));
+      final selected = presets.last;
+      final selectedItem =
+          find.byKey(ValueKey('layout-option:${selected.name}'));
+      await tester.ensureVisible(selectedItem);
       await tester.pumpAndSettle();
+      await tester.tap(selectedItem);
+      await tester.pumpAndSettle();
+      expect(MultiLiveLayouts.matchesPreset(model.layout, selected), isTrue);
       expect(MultiLiveLayouts.validate(model.layout, model.ids), isTrue);
+      expect(model.layout!.roomIds, hasLength(count));
+      expect(model.layout!.roomIds.toSet(), model.ids.toSet());
+      expect(find.byKey(const ValueKey('layout-choices')), findsNothing);
       expect(tester.takeException(), isNull);
     }
   });

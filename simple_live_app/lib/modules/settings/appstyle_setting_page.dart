@@ -17,13 +17,7 @@ class AppstyleSettingPage extends GetView<AppSettingsController> {
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-            child: Text(
-              "显示主题",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("显示主题", top: 0),
           SettingsCard(
             child: Obx(
               () => RadioGroup(
@@ -64,13 +58,7 @@ class AppstyleSettingPage extends GetView<AppSettingsController> {
             ),
           ),
           AppStyle.vGap12,
-          Padding(
-            padding: AppStyle.edgeInsetsA12,
-            child: Text(
-              "主题颜色",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("主题颜色", top: 12),
           SettingsCard(
             child: Obx(
               () => Column(

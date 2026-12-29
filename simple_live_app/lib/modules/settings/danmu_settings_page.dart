@@ -47,13 +47,7 @@ class DanmuSettingsView extends GetView<AppSettingsController> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-          child: Text(
-            "弹幕屏蔽",
-            style: Get.textTheme.titleSmall,
-          ),
-        ),
+        buildSettingsSectionTitle("弹幕屏蔽", top: 0),
         SettingsCard(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -79,13 +73,7 @@ class DanmuSettingsView extends GetView<AppSettingsController> {
             ],
           ),
         ),
-        Padding(
-          padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-          child: Text(
-            "弹幕设置",
-            style: Get.textTheme.titleSmall,
-          ),
-        ),
+        buildSettingsSectionTitle("弹幕设置"),
         SettingsCard(
           child: Column(
             mainAxisSize: MainAxisSize.min,

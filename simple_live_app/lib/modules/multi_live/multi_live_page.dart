@@ -6,6 +6,7 @@ import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'widgets/multi_live_audio_panel.dart';
 import 'widgets/multi_live_fullscreen_control.dart';
+import 'widgets/multi_live_layout_button.dart';
 import 'widgets/multi_live_view_model.dart';
 import 'widgets/multi_live_room_tile.dart';
 import 'widgets/multi_live_viewport.dart';
@@ -368,129 +369,139 @@ class _MultiLivePageState extends State<MultiLivePage> {
                 appBar: mobileMaximized
                     ? null
                     : AppBar(
-                  toolbarHeight: compactToolbar ? 32 : 44,
-                  leadingWidth: controlSize,
-                  leading:
-                      hasBackButton ? BackButton(style: controlStyle) : null,
-                  titleSpacing: 8,
-                  title: separateTitle
-                      ? null
-                      : LayoutBuilder(builder: (context, constraints) {
-                          // 手机端固定单行标题（数量与标题同一行），空间不足时
-                          // 等比缩小而不是换行，避免顶栏被撑成两层。
-                          if (!compactToolbar) {
-                            return Semantics(
-                                label: title,
-                                excludeSemantics: true,
-                                child: Align(
-                                    alignment: AlignmentDirectional.centerStart,
-                                    child: FittedBox(
-                                        fit: BoxFit.scaleDown,
+                        toolbarHeight: compactToolbar ? 32 : 44,
+                        leadingWidth: controlSize,
+                        leading: hasBackButton
+                            ? BackButton(style: controlStyle)
+                            : null,
+                        titleSpacing: 8,
+                        title: separateTitle
+                            ? null
+                            : LayoutBuilder(builder: (context, constraints) {
+                                // 手机端固定单行标题（数量与标题同一行），空间不足时
+                                // 等比缩小而不是换行，避免顶栏被撑成两层。
+                                if (!compactToolbar) {
+                                  return Semantics(
+                                      label: title,
+                                      excludeSemantics: true,
+                                      child: Align(
+                                          alignment:
+                                              AlignmentDirectional.centerStart,
+                                          child: FittedBox(
+                                              fit: BoxFit.scaleDown,
+                                              alignment: AlignmentDirectional
+                                                  .centerStart,
+                                              child: Text(title,
+                                                  maxLines: 1,
+                                                  softWrap: false,
+                                                  style: titleStyle))));
+                                }
+                                if (constraints.maxWidth < 110) {
+                                  return Semantics(
+                                      label: title,
+                                      excludeSemantics: true,
+                                      child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text('多开直播',
+                                                style: titleStyle,
+                                                textScaler: compactToolbar
+                                                    ? textScaler
+                                                    : null),
+                                            Text(count,
+                                                style: countStyle,
+                                                textScaler: compactToolbar
+                                                    ? textScaler
+                                                    : null),
+                                          ]));
+                                }
+                                return Text(title,
+                                    maxLines: 1,
+                                    style: titleStyle,
+                                    textScaler:
+                                        compactToolbar ? textScaler : null);
+                              }),
+                        bottom: separateTitle
+                            ? PreferredSize(
+                                preferredSize: Size.fromHeight(titleRowHeight),
+                                child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12, vertical: 4),
+                                    child: Align(
                                         alignment:
                                             AlignmentDirectional.centerStart,
                                         child: Text(title,
-                                            maxLines: 1,
-                                            softWrap: false,
-                                            style: titleStyle))));
-                          }
-                          if (constraints.maxWidth < 110) {
-                            return Semantics(
-                                label: title,
-                                excludeSemantics: true,
-                                child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text('多开直播',
-                                          style: titleStyle,
-                                          textScaler: compactToolbar
-                                              ? textScaler
-                                              : null),
-                                      Text(count,
-                                          style: countStyle,
-                                          textScaler: compactToolbar
-                                              ? textScaler
-                                              : null),
-                                    ]));
-                          }
-                          return Text(title,
-                              maxLines: 1,
-                              style: titleStyle,
-                              textScaler: compactToolbar ? textScaler : null);
-                        }),
-                  bottom: separateTitle
-                      ? PreferredSize(
-                          preferredSize: Size.fromHeight(titleRowHeight),
-                          child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 4),
-                              child: Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: Text(title,
-                                      style: titleStyle,
-                                      textScaler: textScaler))))
-                      : null,
-                  actions: [
-                    SizedBox.square(
-                        dimension: controlSize,
-                        child: PopupMenuButton<MultiLiveLayoutPreset>(
-                          padding: EdgeInsets.zero,
-                          iconSize: 20,
-                          key: const ValueKey('layout-presets'),
-                          tooltip: '分屏布局',
-                          icon: const Icon(Remix.layout_grid_line),
-                          itemBuilder: (_) => [
-                            for (final preset in MultiLiveLayoutPreset.values)
-                              PopupMenuItem(
-                                  value: preset,
-                                  enabled:
-                                      model.rooms.length == preset.roomCount,
-                                  child: Text(
-                                      '${preset.label} · ${preset.roomCount}路'))
-                          ],
-                          onSelected: model.setPreset,
-                        )),
-                    IconButton(
-                        key: const ValueKey('audio-panel'),
-                        style: controlStyle,
-                        tooltip: '各直播间音量',
-                        icon: Icon(model.allMuted
-                            ? Remix.volume_mute_line
-                            : Remix.volume_up_line),
-                        onPressed: () => showMultiLiveAudioPanel(context, model,
-                            compactToolbar: compactToolbar)),
-                    IconButton(
-                        key: const ValueKey('chat-panel'),
-                        style: controlStyle,
-                        tooltip: widget.quickDanmakuBuilder == null
-                            ? '查看选中房间聊天'
-                            : '聊天与弹幕（回车输入）',
-                        icon: const Icon(Remix.chat_3_line),
-                        onPressed: () => _chat(context, wide)),
-                    if (showFullscreen)
-                      IconButton(
-                          key: const ValueKey('workspace-fullscreen'),
-                          style: controlStyle,
-                          tooltip: mobileControl
-                              ? '横屏全屏'
-                              : fullscreen!.isFullscreen
-                                  ? '退出整窗全屏（F11 / Esc）'
-                                  : '整窗全屏（F11）',
-                          icon: Icon(fullscreen!.isFullscreen
-                              ? Icons.fullscreen_exit
-                              : Icons.fullscreen),
-                          onPressed: () =>
-                              runMultiLiveAction(context, fullscreen.toggle)),
-                    IconButton(
-                        key: const ValueKey('add-room'),
-                        style: controlStyle,
-                        tooltip: '添加房间',
-                        icon: const Icon(Remix.add_line),
-                        onPressed: model.busy ? null : _addRoom),
-                    const SizedBox(width: 4),
-                  ],
-                ),
+                                            style: titleStyle,
+                                            textScaler: textScaler))))
+                            : null,
+                        actions: [
+                          SizedBox.square(
+                              dimension: controlSize,
+                              child: compactToolbar
+                                  ? MultiLiveLayoutButton(
+                                      key: const ValueKey('layout-presets'),
+                                      model: model)
+                                  : PopupMenuButton<MultiLiveLayoutPreset>(
+                                      padding: EdgeInsets.zero,
+                                      iconSize: 20,
+                                      key: const ValueKey('layout-presets'),
+                                      tooltip: '分屏布局',
+                                      icon: const Icon(Remix.layout_grid_line),
+                                      itemBuilder: (_) => [
+                                        for (final preset
+                                            in MultiLiveLayoutPreset.values)
+                                          PopupMenuItem(
+                                              value: preset,
+                                              enabled: model.rooms.length ==
+                                                  preset.roomCount,
+                                              child: Text(
+                                                  '${preset.label} · ${preset.roomCount}路'))
+                                      ],
+                                      onSelected: model.setPreset,
+                                    )),
+                          IconButton(
+                              key: const ValueKey('audio-panel'),
+                              style: controlStyle,
+                              tooltip: '各直播间音量',
+                              icon: Icon(model.allMuted
+                                  ? Remix.volume_mute_line
+                                  : Remix.volume_up_line),
+                              onPressed: () => showMultiLiveAudioPanel(
+                                  context, model,
+                                  compactToolbar: compactToolbar)),
+                          IconButton(
+                              key: const ValueKey('chat-panel'),
+                              style: controlStyle,
+                              tooltip: widget.quickDanmakuBuilder == null
+                                  ? '查看选中房间聊天'
+                                  : '聊天与弹幕（回车输入）',
+                              icon: const Icon(Remix.chat_3_line),
+                              onPressed: () => _chat(context, wide)),
+                          if (showFullscreen)
+                            IconButton(
+                                key: const ValueKey('workspace-fullscreen'),
+                                style: controlStyle,
+                                tooltip: mobileControl
+                                    ? '横屏全屏'
+                                    : fullscreen!.isFullscreen
+                                        ? '退出整窗全屏（F11 / Esc）'
+                                        : '整窗全屏（F11）',
+                                icon: Icon(fullscreen!.isFullscreen
+                                    ? Icons.fullscreen_exit
+                                    : Icons.fullscreen),
+                                onPressed: () => runMultiLiveAction(
+                                    context, fullscreen.toggle)),
+                          IconButton(
+                              key: const ValueKey('add-room'),
+                              style: controlStyle,
+                              tooltip: '添加房间',
+                              icon: const Icon(Remix.add_line),
+                              onPressed: model.busy ? null : _addRoom),
+                          const SizedBox(width: 4),
+                        ],
+                      ),
                 body: SafeArea(
                     top: false,
                     bottom: !mobileMaximized,
@@ -502,7 +513,6 @@ class _MultiLivePageState extends State<MultiLivePage> {
                           child: model.busy
                               ? const LinearProgressIndicator()
                               : null),
-
                       Expanded(
                           child: model.rooms.isEmpty
                               ? _empty(context)
@@ -522,7 +532,9 @@ class _MultiLivePageState extends State<MultiLivePage> {
                                                           mobileControl &&
                                                               model.maximizedRoomId !=
                                                                   null)),
-                                              if (!mobileMaximized && wide && _chatVisible) ...[
+                                              if (!mobileMaximized &&
+                                                  wide &&
+                                                  _chatVisible) ...[
                                                 const SizedBox(width: 8),
                                                 SizedBox(
                                                     width: math.min(
@@ -534,11 +546,13 @@ class _MultiLivePageState extends State<MultiLivePage> {
                                               ],
                                             ])),
                                             if (!mobileMaximized &&
-                                                widget.bottomDanmakuBuilder != null &&
+                                                widget.bottomDanmakuBuilder !=
+                                                    null &&
                                                 !compactToolbar)
                                               Padding(
-                                                  padding: const EdgeInsets.fromLTRB(
-                                                      8, 4, 8, 6),
+                                                  padding:
+                                                      const EdgeInsets.fromLTRB(
+                                                          8, 4, 8, 6),
                                                   child:
                                                       _bottomDanmaku(context))
                                             else if (!mobileMaximized &&
@@ -556,9 +570,7 @@ class _MultiLivePageState extends State<MultiLivePage> {
                                                           .textTheme
                                                           .labelSmall
                                                           ?.copyWith(
-                                                              color: Theme.of(context)
-                                                                  .colorScheme
-                                                                  .onSurfaceVariant),
+                                                              color: Theme.of(context).colorScheme.onSurfaceVariant),
                                                       maxLines: 1,
                                                       overflow: TextOverflow.ellipsis)),
                                           ])),

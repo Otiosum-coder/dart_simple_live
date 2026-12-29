@@ -83,7 +83,7 @@ class _Follows extends FollowService {
   // ignore: must_call_super
   void onInit() {
     followList.assignAll([
-      for (var id = 1; id <= 5; id++)
+      for (var id = 1; id <= 9; id++)
         FollowUser(
           id: 'douyu-$id',
           roomId: '$id',
@@ -808,7 +808,7 @@ void main() {
   }, variant: _windows);
 
   for (final (platform, cap) in [
-    (TargetPlatform.windows, 4),
+    (TargetPlatform.windows, 9),
     (TargetPlatform.android, 2)
   ]) {
     testWidgets(

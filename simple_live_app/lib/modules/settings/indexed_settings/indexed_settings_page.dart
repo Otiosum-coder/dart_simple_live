@@ -18,13 +18,7 @@ class IndexedSettingsPage extends GetView<IndexedSettingsController> {
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-            child: Text(
-              "主页排序 (长按拖动排序，重启后生效)",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("主页排序 (长按拖动排序，重启后生效)", top: 0),
           SettingsCard(
             child: Obx(
               () => ReorderableListView(
@@ -46,13 +40,7 @@ class IndexedSettingsPage extends GetView<IndexedSettingsController> {
               ),
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "平台排序 (长按拖动排序，重启后生效)",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("平台排序 (长按拖动排序，重启后生效)"),
           SettingsCard(
             child: Obx(
               () => ReorderableListView(

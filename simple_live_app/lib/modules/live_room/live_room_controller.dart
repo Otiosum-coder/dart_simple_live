@@ -1035,6 +1035,17 @@ class LiveRoomController extends PlayerController
 
   int _roomLoadGeneration = 0;
 
+  /// 让当前请求和异步播放回写立即失效，但保留发送器/播放器的有序关闭。
+  /// 多房间移除时会先调用此方法，再等待发送器租约释放，避免旧详情在等待窗口写回。
+  void invalidatePendingLoads() {
+    if (isClosed) return;
+    _roomLoadGeneration++;
+    _bgSubscriptionGeneration++;
+    _bgMetadataGeneration++;
+    _senderLeaseGeneration++;
+    _reconnectToken++;
+  }
+
   /// 加载直播间信息
   Future<void> loadData() async {
     if (isClosed || _roomClosing) return;
@@ -1337,7 +1348,7 @@ class LiveRoomController extends PlayerController
     await applyAudioOnly();
     if (!isCurrent()) return;
     delaySourceReady();
-    _lastOpenTime = DateTime.now();
+    _lastOpenTime = retryClockNow;
     // 起播成功后（重新）启动画面卡死看门狗
     if (!embedded) _startStallWatchdog();
     // 起播成功说明已在播放，停掉关播开播轮询（若之前因关播在等）
@@ -1363,12 +1374,12 @@ class LiveRoomController extends PlayerController
   final List<DateTime> _lineSwitchTimes = [];
 
   bool allowLineSwitch() {
-    var now = DateTime.now();
+    var now = retryClockNow;
     _lineSwitchTimes.removeWhere((t) => now.difference(t).inSeconds > 60);
     return _lineSwitchTimes.length < 6;
   }
 
-  void recordLineSwitch() => _lineSwitchTimes.add(DateTime.now());
+  void recordLineSwitch() => _lineSwitchTimes.add(retryClockNow);
 
   /// 重连互斥：防止 mediaEnd / mediaError / 看门狗 并发重复打开播放器
   bool _replaying = false;
@@ -1599,16 +1610,59 @@ class LiveRoomController extends PlayerController
   String lineLabel(int index) =>
       index == audioLineIndex ? "🎧 音频线路" : "线路${index + 1}";
 
+  @protected
+  DateTime get retryClockNow => DateTime.now();
+
+  @protected
+  Future<void> waitForMediaRetry(Duration duration) =>
+      Future<void>.delayed(duration);
+
   int mediaErrorRetryCount = 0;
+  int _lineSwitchCooldownSequence = 0;
+  int? _lineSwitchCooldownOwner;
+  int? _lineSwitchCooldownGeneration;
+
+  bool _hasLineSwitchCooldownFor(int generation) =>
+      _lineSwitchCooldownOwner != null &&
+      _lineSwitchCooldownGeneration == generation;
+
+  void _releaseLineSwitchCooldown(int owner) {
+    if (_lineSwitchCooldownOwner != owner) return;
+    _lineSwitchCooldownOwner = null;
+    _lineSwitchCooldownGeneration = null;
+  }
+
+  Future<void> _retryAfterLineSwitchCooldown(int generation) async {
+    final owner = ++_lineSwitchCooldownSequence;
+    _lineSwitchCooldownOwner = owner;
+    _lineSwitchCooldownGeneration = generation;
+    try {
+      await waitForMediaRetry(const Duration(seconds: 10));
+      if (isClosed || _roomClosing || generation != _roomLoadGeneration) {
+        return;
+      }
+      // Let a new media error own a fresh wait while setPlayer starts; the
+      // finally path only clears this invocation's token, never its successor.
+      _releaseLineSwitchCooldown(owner);
+      await setPlayer();
+    } finally {
+      _releaseLineSwitchCooldown(owner);
+    }
+  }
+
   @override
   void mediaError(String error) async {
     if (isClosed || _roomClosing) return;
+    final generation = _roomLoadGeneration;
+    // Coalesce every same-generation error before mediaEnd or the other retry
+    // branches can change counters, schedule another retry, or show a toast.
+    if (_hasLineSwitchCooldownFor(generation)) return;
     super.mediaEnd();
 
     // 刚起播 3 秒内就被重置：大概率这条 CDN 在当前网络下不可用，
     // 不再对它重试（每秒一次的高频重连还会被 CDN 当成异常流量），直接换下一条线路
     final justOpened = _lastOpenTime != null &&
-        DateTime.now().difference(_lastOpenTime!) < const Duration(seconds: 3);
+        retryClockNow.difference(_lastOpenTime!) < const Duration(seconds: 3);
     if (justOpened) {
       mediaErrorRetryCount = 0;
       if (!allowLineSwitch()) {
@@ -1616,8 +1670,7 @@ class LiveRoomController extends PlayerController
         Log.d("1 分钟内切换线路过于频繁，暂停切换，10 秒后重试当前线路");
         errorMsg.value = "网络不稳定，正在等待恢复…";
         SmartDialog.showToast("网络不稳定，正在等待恢复");
-        await Future.delayed(const Duration(seconds: 10));
-        await setPlayer();
+        await _retryAfterLineSwitchCooldown(generation);
         return;
       }
       Log.d("起播后 3 秒内即被重置，直接切换线路");
@@ -1634,8 +1687,8 @@ class LiveRoomController extends PlayerController
     if (mediaErrorRetryCount < 4) {
       Log.d("播放失败，尝试第${mediaErrorRetryCount + 1}次刷新");
       // 重连间隔从 2 秒起（1 秒一次的高频重连容易被 CDN 限流）
-      final generation = _roomLoadGeneration;
-      await Future.delayed(Duration(seconds: (mediaErrorRetryCount + 1) * 2));
+      await waitForMediaRetry(
+          Duration(seconds: (mediaErrorRetryCount + 1) * 2));
       if (isClosed || _roomClosing || generation != _roomLoadGeneration) return;
       mediaErrorRetryCount += 1;
       // 重试时也重新取一次地址（旧 token 可能已失效）

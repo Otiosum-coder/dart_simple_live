@@ -38,13 +38,7 @@ class SyncPage extends StatelessWidget {
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-            child: Text(
-              "远程同步",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("远程同步", top: 0),
           SettingsCard(
             child: Column(
               children: [
@@ -84,13 +78,7 @@ class SyncPage extends StatelessWidget {
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "局域网同步",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("局域网同步"),
           SettingsCard(
             child: Column(
               children: [

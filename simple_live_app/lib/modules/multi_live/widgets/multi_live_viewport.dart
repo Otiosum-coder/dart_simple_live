@@ -42,9 +42,12 @@ class _MultiLiveViewportState extends State<MultiLiveViewport> {
         }
         var layout = model.layout;
         if (!MultiLiveLayouts.validate(layout, ids)) {
-          layout = MultiLiveLayouts.create(MultiLiveLayoutPreset.grid, ids);
+          final fallback = rooms.length == 9
+              ? MultiLiveLayoutPreset.nineGrid
+              : MultiLiveLayoutPreset.grid;
+          layout = MultiLiveLayouts.create(fallback, ids);
         }
-        // The host supplies a platform capacity. A narrow desktop keeps all four.
+        // Preserve the two-room phone orientation behavior.
         if (model.maxRooms <= 2 &&
             rooms.length == 2 &&
             layout is MultiLiveSplit) {

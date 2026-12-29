@@ -8,6 +8,7 @@ class SettingsAction extends StatelessWidget {
   final Function()? onTap;
   final String? value;
   final Widget? leading;
+  final VisualDensity? visualDensity;
 
   const SettingsAction({
     required this.title,
@@ -15,13 +16,14 @@ class SettingsAction extends StatelessWidget {
     this.onTap,
     this.subtitle,
     this.leading,
+    this.visualDensity,
     Key? key,
   }) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      // visualDensity: VisualDensity.compact,
+      visualDensity: visualDensity,
       leading: leading,
       title: Text(
         title,

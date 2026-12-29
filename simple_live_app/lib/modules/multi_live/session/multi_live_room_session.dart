@@ -43,13 +43,15 @@ class MultiLiveRoomSession extends ChangeNotifier {
   bool get initialized => _initialized;
   bool _closed = false;
   bool get closed => _closed;
+  bool _detached = false;
   bool _senderActive = false;
   Worker? _detailWorker;
   LiveRoomController? _metadataRoom;
 
   void _bindMetadata() {
     final source = room;
-    if (_closed || source == null || identical(source, _metadataRoom)) return;
+    if (_closed || _detached) return;
+    if (source == null || identical(source, _metadataRoom)) return;
     _detailWorker?.dispose();
     _metadataRoom = source;
     _detailWorker = ever(source.detail, (_) => _syncMetadata());
@@ -57,7 +59,7 @@ class MultiLiveRoomSession extends ChangeNotifier {
   }
 
   void _syncMetadata() {
-    if (_closed) return;
+    if (_closed || _detached) return;
     final detail = _metadataRoom?.detail.value;
     if (detail == null) return;
     final name = detail.userName.trim();
@@ -96,16 +98,16 @@ class MultiLiveRoomSession extends ChangeNotifier {
       final driver = _driver = _driverFactory(_spec);
       _bindMetadata();
       await _setSenderActive(driver, false);
-      if (_closed) return;
+      if (_closed || _detached) return;
       await driver.initialize();
-      if (_closed) return;
+      if (_closed || _detached) return;
       _bindMetadata();
       await driver.setVolume(_spec.muted ? 0 : _spec.volume);
-      if (_closed) return;
+      if (_closed || _detached) return;
       await driver.setDanmakuVisible(_spec.danmakuVisible);
-      if (_closed) return;
+      if (_closed || _detached) return;
       await _setSenderActive(driver, _senderActive);
-      if (_closed) return;
+      if (_closed || _detached) return;
       _initialized = true;
       notifyListeners();
     } catch (_) {
@@ -204,7 +206,7 @@ class MultiLiveRoomSession extends ChangeNotifier {
   }
 
   Future<void> setVolume(double value) {
-    if (_closed) return Future<void>.value();
+    if (_closed || _detached) return Future<void>.value();
     _spec = _spec.copyWith(
         volume: value.isFinite ? value.clamp(0, 100).toDouble() : _spec.volume);
     notifyListeners();
@@ -212,14 +214,14 @@ class MultiLiveRoomSession extends ChangeNotifier {
   }
 
   Future<void> setMuted(bool muted) {
-    if (_closed) return Future<void>.value();
+    if (_closed || _detached) return Future<void>.value();
     _spec = _spec.copyWith(muted: muted);
     notifyListeners();
     return _queueSettings(volume: true);
   }
 
   Future<void> setDanmakuVisible(bool visible) {
-    if (_closed) return Future<void>.value();
+    if (_closed || _detached) return Future<void>.value();
     _spec = _spec.copyWith(danmakuVisible: visible);
     notifyListeners();
     return _queueSettings(danmaku: true);
@@ -246,7 +248,7 @@ class MultiLiveRoomSession extends ChangeNotifier {
   }
 
   Future<String?> sendDanmaku(String text, {bool Function()? isCurrent}) async {
-    if (_closed) return '房间已关闭';
+    if (_closed || _detached) return '房间已关闭';
     if (!_senderActive) return '请先选择此房间发送弹幕';
     await initialize();
     if (_closed || !_senderActive || isCurrent?.call() == false) {
@@ -259,6 +261,10 @@ class MultiLiveRoomSession extends ChangeNotifier {
     if (_closeFuture != null) return _closeFuture!;
     if (!_closed) {
       _closed = true;
+      if (!_detached) {
+        _detached = true;
+        room?.invalidatePendingLoads();
+      }
       _completePendingSettings();
       _detailWorker?.dispose();
       _detailWorker = null;
@@ -270,6 +276,17 @@ class MultiLiveRoomSession extends ChangeNotifier {
       _closeFuture = null;
       Error.throwWithStackTrace(error, stack);
     });
+  }
+
+  /// 在控制器决定不可逆移除时同步解绑元数据，并使房间内的异步结果失效。
+  /// 不关闭驱动或发送器；发送器租约仍由控制器按原顺序释放。
+  void prepareForRemoval() {
+    if (_closed || _detached) return;
+    _detached = true;
+    _detailWorker?.dispose();
+    _detailWorker = null;
+    _metadataRoom = null;
+    room?.invalidatePendingLoads();
   }
 
   Future<void> _close() async {

@@ -107,16 +107,21 @@ void main() {
       expect(boundaries['native0']!.volumes.last, 61);
       expect(boundaries.values.skip(1).map((driver) => driver.volumes.last),
           everyElement(100));
-      model.selectRoom(ids.last);
-      model.setPreset(count == 4
-          ? MultiLiveLayoutPreset.grid
-          : MultiLiveLayoutPreset.stacked);
+      model.selectRoom(count == 9 ? ids.first : ids.last);
+      model.setPreset(switch (count) {
+        4 => MultiLiveLayoutPreset.grid,
+        3 => MultiLiveLayoutPreset.verticalThree,
+        9 => MultiLiveLayoutPreset.nineGrid,
+        _ => MultiLiveLayoutPreset.stacked,
+      });
       model.maximizeRoom(first);
       await tester.pumpAndSettle();
-      expect(model.selectedRoomId, ids.last);
+      expect(model.selectedRoomId, count == 9 ? ids.first : ids.last);
       expect(model.maximizedRoomId, first);
       expect(
-          find.byKey(ValueKey('audio-selected:${ids.last}')), findsOneWidget);
+          find.byKey(
+              ValueKey('audio-selected:${count == 9 ? ids.first : ids.last}')),
+          findsOneWidget);
       expect(find.byType(Probe, skipOffstage: false), findsNWidgets(count));
       expect(created.length, count);
       expect(created.values, everyElement(1));
@@ -142,7 +147,7 @@ void main() {
           everyElement(100));
       expect(saved.rooms.skip(1).map((room) => room.spec.muted),
           everyElement(false));
-      expect(saved.selectedRoomId, ids.last);
+      expect(saved.selectedRoomId, count == 9 ? ids.first : ids.last);
       expect(tester.takeException(), isNull);
     });
   }

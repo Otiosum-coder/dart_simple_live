@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/multi_live/layout/multi_live_layout.dart';
 import 'package:simple_live_app/modules/multi_live/multi_live_controller.dart';
 import 'package:simple_live_app/modules/multi_live/multi_live_device_policy.dart';
 import 'package:simple_live_app/modules/multi_live/session/multi_live_room_session.dart';
@@ -130,10 +131,34 @@ class _Driver implements MultiLiveRoomDriver {
 
 Future<void> _tick() => Future<void>.delayed(Duration.zero);
 
+List<String> _visualRowMajorOrder(MultiLiveLayoutNode? layout) {
+  final rooms = MultiLiveLayouts.geometry(layout, const Size(900, 900))
+      .rooms
+      .entries
+      .toList()
+    ..sort((a, b) {
+      final top = a.value.top.compareTo(b.value.top);
+      return top == 0 ? a.value.left.compareTo(b.value.left) : top;
+    });
+  return rooms.map((room) => room.key).toList();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final platform in [TargetPlatform.windows, TargetPlatform.android]) {
-    final max = platform == TargetPlatform.windows ? 4 : 2;
+  for (final platform in [
+    TargetPlatform.windows,
+    TargetPlatform.macOS,
+    TargetPlatform.linux,
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+  ]) {
+    final max = switch (platform) {
+      TargetPlatform.windows ||
+      TargetPlatform.macOS ||
+      TargetPlatform.linux =>
+        9,
+      _ => 2,
+    };
     for (var count = 0; count <= max; count++) {
       test('$platform count $count supplies actual remaining capacity once',
           () async {
@@ -164,6 +189,124 @@ void main() {
     }
   }
 
+  test('single and batch room five preserve the four-grid visual order',
+      () async {
+    for (final batch in [false, true]) {
+      final h = _Harness();
+      addTearDown(h.dispose);
+      for (var i = 1; i <= 4; i++) {
+        await h.model.addSpec(_spec('$i'));
+      }
+      final priorVisualOrder = _visualRowMajorOrder(h.model.layout);
+      final priorRooms = h.model.rooms.map((room) => room.id).toSet();
+      expect(priorVisualOrder, hasLength(4));
+
+      if (batch) {
+        await h.model.addSpecs([_spec('5')]);
+      } else {
+        await h.model.addSpec(_spec('5'));
+      }
+
+      final addedId = h.model.rooms.last.id;
+      final layout = h.model.layout!;
+      expect(layout.roomIds, [...priorVisualOrder, addedId],
+          reason: batch ? 'batch add' : 'single add');
+      expect(layout.roomIds.toSet(), {...priorRooms, addedId});
+
+      final geometry = MultiLiveLayouts.geometry(layout, const Size(900, 900));
+      final top = geometry.rooms[priorVisualOrder.first]!;
+      final secondTop = geometry.rooms[priorVisualOrder[1]]!;
+      final firstBottom = geometry.rooms[priorVisualOrder[2]]!;
+      expect(top.top, closeTo(secondTop.top, 0.01));
+      expect(top.top, lessThan(firstBottom.top));
+      for (final roomId in [...priorVisualOrder.skip(2), addedId]) {
+        expect(geometry.rooms[roomId]!.top, closeTo(firstBottom.top, 0.01));
+      }
+    }
+  });
+
+  for (final batch in [false, true]) {
+    test('six to eight L layout preserves room roles with batch=$batch',
+        () async {
+      final h = _Harness();
+      addTearDown(h.dispose);
+      await h.model
+          .addSpecs([for (var index = 1; index <= 6; index++) _spec('$index')]);
+      h.model.setPreset(MultiLiveLayoutPreset.sixLMain);
+      final original = h.model.layout!.roomIds;
+      h.model.swapRooms(original.first, original.last);
+      final order = h.model.layout!.roomIds;
+      final sessions = {for (final id in order) id: h.model.sessionFor(id)};
+      if (batch) {
+        await h.model.addSpecs([_spec('7')]);
+      } else {
+        await h.model.addSpec(_spec('7'));
+      }
+      final seventh = h.model.rooms.last.id;
+      expect(h.model.layout!.roomIds, [...order, seventh]);
+      expect(
+          MultiLiveLayouts.matchesPreset(
+              h.model.layout, MultiLiveLayoutPreset.sevenLMain),
+          isTrue);
+      if (batch) {
+        await h.model.addSpecs([_spec('8')]);
+      } else {
+        await h.model.addSpec(_spec('8'));
+      }
+      final eighth = h.model.rooms.last.id;
+      expect(h.model.layout!.roomIds,
+          [...order.take(3), eighth, ...order.skip(3), seventh]);
+      expect(
+          MultiLiveLayouts.matchesPreset(
+              h.model.layout, MultiLiveLayoutPreset.eightLMain),
+          isTrue);
+      final rects =
+          MultiLiveLayouts.geometry(h.model.layout, const Size(1920, 1080))
+              .rooms;
+      expect(rects[eighth]!.left, rects[order[1]]!.left);
+      expect(rects[eighth]!.top, greaterThan(rects[order[2]]!.bottom));
+      expect(rects[seventh]!.top, rects[order[3]]!.top);
+      expect(rects[seventh]!.left, greaterThan(rects[order.last]!.right));
+      for (final id in order) {
+        expect(h.model.sessionFor(id), same(sessions[id]));
+      }
+    });
+  }
+
+  test('batch adding seven and eight extends the selected six-room L layout',
+      () async {
+    final h = _Harness();
+    addTearDown(h.dispose);
+    await h.model
+        .addSpecs([for (var index = 1; index <= 6; index++) _spec('$index')]);
+    h.model.setPreset(MultiLiveLayoutPreset.sixLMain);
+    final prior = h.model.layout!.roomIds;
+    await h.model.addSpecs([_spec('7'), _spec('8')]);
+    final added = h.model.rooms.skip(6).map((room) => room.id).toList();
+    expect(h.model.layout!.roomIds,
+        [...prior.take(3), added.last, ...prior.skip(3), added.first]);
+    expect(
+        MultiLiveLayouts.matchesPreset(
+            h.model.layout, MultiLiveLayoutPreset.eightLMain),
+        isTrue);
+  });
+
+  test('custom seven-room proportions keep the existing default-add branch',
+      () async {
+    final h = _Harness();
+    addTearDown(h.dispose);
+    await h.model
+        .addSpecs([for (var index = 1; index <= 7; index++) _spec('$index')]);
+    h.model.resizeSplit('root', .55);
+    final prior = h.model.layout!.roomIds;
+    await h.model.addSpec(_spec('8'));
+    expect(h.model.layout!.roomIds, [...prior, h.model.rooms.last.id]);
+    expect(
+        MultiLiveLayouts.matchesPreset(
+            h.model.layout, MultiLiveLayoutPreset.eightTopWide),
+        isTrue);
+  });
+
   test(
       'one batch adds three to the existing player and activates only final sender',
       () async {
@@ -189,7 +332,7 @@ void main() {
     expect(h.peak, 1);
     await Future<void>.delayed(const Duration(milliseconds: 400));
     final saved = MultiLiveWorkspaceStore.decode(h.writes.last,
-            supportedSites: {'douyu'}, maxRooms: 4)
+            supportedSites: {'douyu'}, maxRooms: 9)
         .snapshot!;
     expect(saved.rooms.map((r) => r.id), h.model.rooms.map((r) => r.id));
     expect(saved.selectedRoomId, h.model.rooms.last.id);
@@ -209,10 +352,10 @@ void main() {
     expect(h.factories, ['douyu:1']);
     h.gates['1']!.complete();
     await Future.wait([first, second]);
-    expect(h.factories, ['douyu:1', 'douyu:2', 'douyu:3', 'douyu:4']);
-    expect(h.model.rooms, hasLength(4));
+    expect(
+        h.factories, ['douyu:1', 'douyu:2', 'douyu:3', 'douyu:4', 'douyu:5']);
+    expect(h.model.rooms, hasLength(5));
     expect(h.notices.join(), contains('1 个已打开或重复'));
-    expect(h.notices.join(), contains('1 个超出容量'));
     expect(h.peak, 1);
   });
 
@@ -235,7 +378,7 @@ void main() {
       _spec('last'),
       _spec('overflow'),
     ]);
-    expect(h.model.rooms, hasLength(4));
+    expect(h.model.rooms, hasLength(5));
     expect(h.model.rooms.first.id, original.id);
     expect(identical(h.model.rooms.first.bodyBuilder, original.bodyBuilder),
         isTrue);
@@ -243,8 +386,8 @@ void main() {
     expect(h.drivers['fail']!.closes, 1);
     expect(
         h.notices.single,
-        allOf(contains('已添加 3 个'), contains('2 个已打开或重复'),
-            contains('2 个平台或房间号无效'), contains('1 个未能加载'), contains('1 个超出容量')));
+        allOf(contains('已添加 4 个'), contains('2 个已打开或重复'),
+            contains('2 个平台或房间号无效'), contains('1 个未能加载')));
     expect(h.peak, 1);
   });
 
@@ -337,7 +480,8 @@ void main() {
     await Future.wait([first, queued]);
     expect(h.factories, ['douyu:1', 'douyu:2']);
     expect(h.model.rooms, hasLength(2));
-    expect(h.notices.single, allOf(contains('已打开或重复'), contains('超出容量')));
+    expect(h.notices.single,
+        allOf(contains('1 个已打开或重复'), contains('1 个超出容量（最多 2 个）')));
   });
 
   test(

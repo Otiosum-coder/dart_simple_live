@@ -251,6 +251,33 @@ void main() {
     expect(host.events, isNot(contains('stop:done')));
     expect(host.events, isNot(contains('destroyWindow')));
   });
+  test('显式托盘退出绕过关闭到托盘并等待多开房间清理', () async {
+    await service.initialize();
+    await service.markReady();
+    final roomCleanup = Completer<void>();
+    service.registerShutdownHook(Object(), () async {
+      host.events.add('multiview:close:start');
+      await roomCleanup.future;
+      host.events.add('multiview:close:done');
+    });
+
+    var exited = false;
+    final quit = native.emit('quitRequested').then((_) => exited = true);
+    await pumpEventQueue();
+    expect(exited, isFalse);
+    expect(native.named('hide'), isEmpty);
+    expect(host.events, contains('multiview:close:start'));
+    expect(host.events, isNot(contains('destroyWindow')));
+
+    roomCleanup.complete();
+    await quit;
+    expect(exited, isTrue);
+    expect(
+      host.events.indexOf('multiview:close:done'),
+      lessThan(host.events.indexOf('destroyWindow')),
+    );
+    expect(native.named('hide'), isEmpty);
+  });
   test('hide失败保持窗口可达，不升级为退出', () async {
     native.hideResult = false;
     await service.initialize();

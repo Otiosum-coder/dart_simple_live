@@ -57,19 +57,10 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
             ),
           ),
           if (Platform.isWindows && WindowsDesktopService.maybe != null) ...[
-            Padding(
-              padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-              child: Text('Windows桌面', style: Get.textTheme.titleSmall),
-            ),
+            buildSettingsSectionTitle('Windows桌面'),
             WindowsDesktopSettingsCard(service: WindowsDesktopService.maybe!),
           ],
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "播放器高级设置",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("播放器高级设置"),
           Padding(
             padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
             child: Text.rich(
@@ -149,13 +140,7 @@ class OtherSettingsPage extends GetView<OtherSettingsController> {
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "日志记录",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("日志记录"),
           SettingsCard(
             child: Column(
               children: [

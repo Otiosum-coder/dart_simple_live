@@ -26,6 +26,33 @@ MultiLiveWorkspaceSnapshot _snapshot(double volume) =>
       selectedRoomId: 'b',
     );
 
+MultiLiveWorkspaceSnapshot _nineRoomSnapshot() {
+  final rooms = [
+    for (var i = 0; i < 9; i++)
+      MultiLiveSavedRoom(
+          'room$i', MultiLiveRoomSpec(siteId: 'douyu', roomId: 'room$i')),
+  ];
+  return MultiLiveWorkspaceSnapshot(
+    rooms: rooms,
+    layout: MultiLiveLayouts.create(
+        MultiLiveLayoutPreset.nineGrid, rooms.map((room) => room.id)),
+    selectedRoomId: 'room8',
+  );
+}
+
+MultiLiveWorkspaceSnapshot _snapshotForPreset(MultiLiveLayoutPreset preset) {
+  final rooms = [
+    for (var i = 0; i < preset.roomCount; i++)
+      MultiLiveSavedRoom(
+          'room$i', MultiLiveRoomSpec(siteId: 'douyu', roomId: 'room$i'))
+  ];
+  return MultiLiveWorkspaceSnapshot(
+    rooms: rooms,
+    layout: MultiLiveLayouts.create(preset, rooms.map((room) => room.id)),
+    selectedRoomId: rooms.last.id,
+  );
+}
+
 MultiLiveRestoreResult _decode(Object? value) =>
     MultiLiveWorkspaceStore.decode(value,
         supportedSites: {'douyu'}, maxRooms: 2);
@@ -72,6 +99,70 @@ void main() {
       expect(_decode(text).status, MultiLiveRestoreStatus.invalid,
           reason: text);
     }
+  });
+
+  test('workspace accepts and round trips a nine-room layout', () {
+    final saved = _nineRoomSnapshot();
+    final result = MultiLiveWorkspaceStore.decode(saved.encode(),
+        supportedSites: {'douyu'}, maxRooms: 9);
+    expect(result.status, MultiLiveRestoreStatus.ready);
+    expect(result.snapshot!.rooms, hasLength(9));
+    expect(result.snapshot!.layout!.toJson(), saved.layout!.toJson());
+    expect(result.snapshot!.selectedRoomId, 'room8');
+  });
+
+  test('legacy two through four room layout trees remain decodable', () {
+    for (final preset in [
+      MultiLiveLayoutPreset.stacked,
+      MultiLiveLayoutPreset.leftMain,
+      MultiLiveLayoutPreset.grid,
+    ]) {
+      final saved = _snapshotForPreset(preset);
+      final result = MultiLiveWorkspaceStore.decode(saved.encode(),
+          supportedSites: {'douyu'}, maxRooms: 9);
+      expect(result.status, MultiLiveRestoreStatus.ready, reason: preset.name);
+      expect(result.snapshot!.layout!.toJson(), saved.layout!.toJson(),
+          reason: preset.name);
+      expect(result.snapshot!.rooms.map((room) => room.id).toSet(),
+          saved.rooms.map((room) => room.id).toSet(),
+          reason: preset.name);
+    }
+  });
+
+  test('workspace JSON round trips all five through eight room presets', () {
+    for (var count = 5; count <= 8; count++) {
+      for (final preset in MultiLiveLayouts.presetsForCount(count)) {
+        final saved = _snapshotForPreset(preset);
+        final result = MultiLiveWorkspaceStore.decode(saved.encode(),
+            supportedSites: {'douyu'}, maxRooms: 9);
+        expect(result.status, MultiLiveRestoreStatus.ready,
+            reason: preset.name);
+        expect(result.snapshot!.layout!.toJson(), saved.layout!.toJson(),
+            reason: preset.name);
+        expect(result.snapshot!.rooms, hasLength(count));
+      }
+    }
+  });
+
+  test('retired presets remain readable without rewriting saved geometry', () {
+    final retired = MultiLiveLayoutPreset.values.where((p) => !p.isSelectable);
+    expect(retired, hasLength(8));
+    expect(retired, contains(MultiLiveLayoutPreset.verticalThree));
+    for (final preset in retired) {
+      final saved = _snapshotForPreset(preset);
+      final result = MultiLiveWorkspaceStore.decode(saved.encode(),
+          supportedSites: {'douyu'}, maxRooms: 9);
+      expect(result.status, MultiLiveRestoreStatus.ready, reason: preset.name);
+      expect(result.snapshot!.layout!.toJson(), saved.layout!.toJson(),
+          reason: preset.name);
+    }
+  });
+
+  test('retains old workspace capacity validation for smaller devices', () {
+    final result = MultiLiveWorkspaceStore.decode(_nineRoomSnapshot().encode(),
+        supportedSites: {'douyu'}, maxRooms: 4);
+    expect(result.status, MultiLiveRestoreStatus.overCapacity);
+    expect(result.savedCount, 9);
   });
 
   testWidgets(

@@ -111,6 +111,20 @@ MultiLiveWindowFullscreenController _control(FullscreenWindowFake window,
         {TargetPlatform platform = TargetPlatform.windows}) =>
     MultiLiveWindowFullscreenController(backend: window, platform: platform);
 
+class _ExternallyEnteringWindow extends FullscreenWindowFake {
+  bool enterAfterRead = false;
+
+  @override
+  Future<bool> isFullScreen() async {
+    final current = await super.isFullScreen();
+    if (enterAfterRead) {
+      enterAfterRead = false;
+      fullscreen = true;
+    }
+    return current;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -146,6 +160,40 @@ void main() {
     expect(control.isFullscreen, isFalse);
     await control.exit();
     expect(window.transitions, [true, false]);
+    await control.close();
+    control.dispose();
+  });
+
+  test('exit reads geometry only when restoring a saved window', () async {
+    final window = FullscreenWindowFake();
+    final control = _control(window);
+    await control.initialize();
+    window.calls.clear();
+    await control.exit();
+    expect(window.calls, ['read-fullscreen']);
+
+    await control.toggle();
+    window.calls.clear();
+    await control.exit();
+    expect(window.calls.takeWhile((call) => call != 'fullscreen:false'),
+        ['read-fullscreen']);
+    expect(window.calls, contains('read-maximized'));
+    expect(window.calls, contains('read-bounds'));
+    await control.close();
+    control.dispose();
+  });
+
+  test('toggle rechecks external fullscreen before capturing geometry',
+      () async {
+    final window = _ExternallyEnteringWindow();
+    final control = _control(window);
+    await control.initialize();
+    window.calls.clear();
+    window.enterAfterRead = true;
+    await control.toggle();
+    expect(control.isFullscreen, isTrue);
+    expect(window.transitions, isEmpty);
+    expect(window.calls, ['read-fullscreen', 'read-fullscreen']);
     await control.close();
     control.dispose();
   });

@@ -5,9 +5,9 @@ import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/modules/live_room/player/player_scale_mode_selector.dart';
+import 'package:simple_live_app/modules/settings/chat_settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
 import 'package:simple_live_app/widgets/settings/settings_menu.dart';
-import 'package:simple_live_app/widgets/settings/settings_number.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
 
 class PlaySettingsPage extends GetView<AppSettingsController> {
@@ -22,13 +22,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
       body: ListView(
         padding: AppStyle.edgeInsetsA12,
         children: [
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 0),
-            child: Text(
-              "播放器",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("播放器", top: 0),
           SettingsCard(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -107,13 +101,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "直播间",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("直播间"),
           SettingsCard(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -141,16 +129,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
                   ),
                 ),
                 AppStyle.divider,
-                Obx(
-                  () => SettingsSwitch(
-                    title: "播放器中显示SC",
-                    subtitle: "哔哩哔哩 SC、斗鱼高能弹幕、虎牙上头条",
-                    value: controller.playershowSuperChat.value,
-                    onChanged: (e) {
-                      controller.setPlayerShowSuperChat(e);
-                    },
-                  ),
-                ),
+                const PlayerSuperChatSwitch(),
                 AppStyle.divider,
                 Obx(
                   () => SettingsSwitch(
@@ -165,13 +144,7 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "清晰度",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
+          buildSettingsSectionTitle("清晰度"),
           SettingsCard(
             child: Column(
               children: [
@@ -207,53 +180,8 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
               ],
             ),
           ),
-          Padding(
-            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
-            child: Text(
-              "聊天区",
-              style: Get.textTheme.titleSmall,
-            ),
-          ),
-          SettingsCard(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Obx(
-                  () => SettingsNumber(
-                    title: "文字大小",
-                    value: controller.chatTextSize.value.toInt(),
-                    min: 8,
-                    max: 36,
-                    onChanged: (e) {
-                      controller.setChatTextSize(e.toDouble());
-                    },
-                  ),
-                ),
-                AppStyle.divider,
-                Obx(
-                  () => SettingsNumber(
-                    title: "上下间隔",
-                    value: controller.chatTextGap.value.toInt(),
-                    min: 0,
-                    max: 12,
-                    onChanged: (e) {
-                      controller.setChatTextGap(e.toDouble());
-                    },
-                  ),
-                ),
-                AppStyle.divider,
-                Obx(
-                  () => SettingsSwitch(
-                    title: "气泡样式",
-                    value: controller.chatBubbleStyle.value,
-                    onChanged: (e) {
-                      controller.setChatBubbleStyle(e);
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
+          buildSettingsSectionTitle("聊天区"),
+          const ChatSettingsCard(),
         ],
       ),
     );

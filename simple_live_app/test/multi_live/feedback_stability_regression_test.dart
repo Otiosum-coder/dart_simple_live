@@ -77,11 +77,12 @@ class _Backend extends PlatformPlayer {
 }
 
 class _Room extends LiveRoomController {
-  _Room({bool embedded = true})
-      : super(
-            pSite: Sites.allSites['douyu']!,
-            pRoomId: 'fixture',
-            embedded: embedded) {
+  _Room({bool embedded = true, Site? site})
+    : super(
+        pSite: site ?? Sites.allSites['douyu']!,
+        pRoomId: 'fixture',
+        embedded: embedded,
+      ) {
     currentLineIndex = 0;
   }
   final backend = _Backend();
@@ -103,6 +104,58 @@ class _Room extends LiveRoomController {
   Future<void> applyAudioOnly() async => audioApplications++;
   @override
   void chatScrollToBottom() => scrolls++;
+}
+
+class _PendingDetailSite extends LiveSite {
+  final detailRequests = <Completer<LiveRoomDetail>>[];
+
+  @override
+  LiveDanmaku getDanmaku() => LiveDanmaku();
+
+  @override
+  Future<LiveRoomDetail> getRoomDetail({required String roomId}) {
+    final request = Completer<LiveRoomDetail>();
+    detailRequests.add(request);
+    return request.future;
+  }
+}
+
+class _CooldownRoom extends _Room {
+  _CooldownRoom({Site? site}) : super(site: site);
+  int retryRequests = 0;
+  int refreshRequests = 0;
+  DateTime clock = DateTime(2026);
+  final waits = <Duration, List<Completer<void>>>{};
+
+  @override
+  DateTime get retryClockNow => clock;
+
+  @override
+  Future<void> waitForMediaRetry(Duration duration) {
+    final wait = Completer<void>();
+    waits.putIfAbsent(duration, () => <Completer<void>>[]).add(wait);
+    return wait.future;
+  }
+
+  int waiting(Duration duration) => waits[duration]?.length ?? 0;
+
+  void release(Duration duration) {
+    final pending = waits[duration];
+    if (pending == null || pending.isEmpty) {
+      throw StateError('no pending wait for $duration');
+    }
+    pending.removeAt(0).complete();
+  }
+
+  @override
+  Future<void> setPlayer() async {
+    retryRequests++;
+  }
+
+  @override
+  Future<void> refreshUrlAndReplay() async {
+    refreshRequests++;
+  }
 }
 
 // Chat scheduling has no player; native disposal barriers are covered above.
@@ -414,6 +467,130 @@ void main() {
     expect(room.backend.opened.length, 1);
     expect(room.audioApplications, 0);
     await room.player.dispose();
+  });
+
+  test('line switch cooldown coalesces repeated same-generation errors', () async {
+    final room = _CooldownRoom();
+    room.playUrls.assignAll(['https://fixture.invalid/offline']);
+    await room.initPlaylist();
+    for (var i = 0; i < 6; i++) {
+      room.recordLineSwitch();
+    }
+
+    for (var i = 0; i < 64; i++) {
+      room.mediaError('network stalled');
+    }
+    expect(room.waiting(const Duration(seconds: 10)), 1);
+    room.release(const Duration(seconds: 10));
+    await _flush();
+    expect(room.retryRequests, 1);
+    expect(room.refreshRequests, 0);
+    await room.closeRoom();
+  });
+
+  test('same-generation cooldown absorbs a later error after four seconds',
+      () async {
+    final room = _CooldownRoom();
+    room.playUrls.assignAll(['https://fixture.invalid/offline']);
+    await room.initPlaylist();
+    for (var i = 0; i < 6; i++) {
+      room.recordLineSwitch();
+    }
+    room.mediaError('network stalled');
+    expect(room.waiting(const Duration(seconds: 10)), 1);
+
+    room.clock = room.clock.add(const Duration(seconds: 4));
+    room.mediaError('network still stalled');
+    expect(room.waiting(const Duration(seconds: 10)), 1);
+    expect(room.waiting(const Duration(seconds: 2)), 0,
+        reason: 'the later error must not enter the 2-second retry branch');
+
+    await room.closeRoom();
+    room.clock = room.clock.add(const Duration(seconds: 6));
+    room.release(const Duration(seconds: 10));
+    await _flush();
+    expect(room.retryRequests, 0,
+        reason: 'close invalidates the pending cooldown retry');
+  });
+
+  test('old generation cooldown cannot clear a new generation owner', () async {
+    final source = _PendingDetailSite();
+    final site = Site(id: 'douyu', liveSite: source, logo: '', name: 'Douyu');
+    final room = _CooldownRoom(site: site);
+    room.playUrls.assignAll(['https://fixture.invalid/offline']);
+    await room.initPlaylist();
+    for (var i = 0; i < 6; i++) {
+      room.recordLineSwitch();
+    }
+    room.mediaError('generation A stalled');
+    expect(room.waiting(const Duration(seconds: 10)), 1);
+
+    final loadingB = room.reloadRoomData();
+    await _flush();
+    expect(source.detailRequests, hasLength(1));
+    room.clock = room.clock.add(const Duration(seconds: 1));
+    await room.initPlaylist();
+    room.mediaError('generation B stalled');
+    expect(room.waiting(const Duration(seconds: 10)), 2);
+
+    room.clock = room.clock.add(const Duration(seconds: 9));
+    room.release(const Duration(seconds: 10));
+    await _flush();
+    expect(room.retryRequests, 0);
+    room.mediaError('generation B still stalled');
+    expect(
+      room.waiting(const Duration(seconds: 10)),
+      1,
+      reason: 'A must not clear B pending wait',
+    );
+    expect(
+      room.waiting(const Duration(seconds: 2)),
+      0,
+      reason: 'B repeated error must stay coalesced',
+    );
+
+    room.clock = room.clock.add(const Duration(seconds: 1));
+    room.release(const Duration(seconds: 10));
+    await _flush();
+    expect(
+      room.retryRequests,
+      1,
+      reason: 'only generation B gets its own delayed retry',
+    );
+    expect(room.refreshRequests, 0);
+
+    await room.closeRoom();
+    source.detailRequests.single.complete(
+      LiveRoomDetail(
+        roomId: 'fixture',
+        title: 'fixture',
+        cover: '',
+        userName: 'fixture',
+        userAvatar: '',
+        online: 0,
+        status: true,
+        url: '',
+      ),
+    );
+    await loadingB;
+  });
+
+  test('closing a room cancels its pending line switch cooldown', () async {
+    final room = _CooldownRoom();
+    room.playUrls.assignAll(['https://fixture.invalid/offline']);
+    await room.initPlaylist();
+    for (var i = 0; i < 6; i++) {
+      room.recordLineSwitch();
+    }
+    room.mediaError('network stalled');
+    expect(room.waiting(const Duration(seconds: 10)), 1);
+
+    await room.closeRoom();
+    room.clock = room.clock.add(const Duration(seconds: 10));
+    room.release(const Duration(seconds: 10));
+    await _flush();
+    expect(room.retryRequests, 0);
+    expect(room.refreshRequests, 0);
   });
 
   testWidgets(

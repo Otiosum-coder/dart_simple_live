@@ -79,7 +79,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   Future<void> _operations = Future.value();
   Future<void> _leases = Future.value();
   final _pendingDanmaku = <(MultiLiveRoomSession, String)>{};
-  final _reloadingRoomIds = <String>{};
+  final _reloadingSessions = <String, MultiLiveRoomSession>{};
   Future<void>? _closingFuture;
   final Set<MultiLiveRoomSession> _closingSessions = {};
   final _stopPicking = Completer<MultiLiveRoomSpec?>();
@@ -116,7 +116,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
             delaySettingsBuilder: _delaySettingsBuilder == null
                 ? null
                 : (context) => _delaySettingsBuilder!(context, session),
-            reloading: _reloadingRoomIds.contains(session.id),
+            reloading: isRoomReloading(session.id),
             durationBuilder: (context) {
               final room = session.room;
               if (room == null) return const SizedBox.shrink();
@@ -129,12 +129,8 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
                     maxLines: 1,
                     softWrap: false,
                     overflow: TextOverflow.visible,
-                    style: Theme.of(context)
-                        .textTheme
-                        .labelSmall
-                        ?.copyWith(fontFeatures: const [
-                      FontFeature.tabularFigures()
-                    ]),
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontFeatures: const [FontFeature.tabularFigures()]),
                   ),
                 );
               });
@@ -269,8 +265,64 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
     _closingSessions.remove(session);
   }
 
-  MultiLiveLayoutNode? _defaultLayout(Iterable<String> ids) =>
-      MultiLiveLayouts.create(MultiLiveLayoutPreset.sideBySide, ids);
+  MultiLiveLayoutNode? _defaultLayout(Iterable<String> ids) {
+    final roomIds = ids.toList(growable: false);
+    if (roomIds.length <= 1) {
+      return MultiLiveLayouts.create(MultiLiveLayoutPreset.sideBySide, roomIds);
+    }
+    final preset = MultiLiveLayouts.defaultPresetForCount(roomIds.length);
+    return MultiLiveLayouts.create(preset, roomIds);
+  }
+
+  MultiLiveLayoutNode? _layoutAfterAdding(List<String> order) {
+    final continuingSix =
+        MultiLiveLayouts.matchesPreset(_layout, MultiLiveLayoutPreset.sixLMain);
+    final continuingSeven = MultiLiveLayouts.matchesPreset(
+        _layout, MultiLiveLayoutPreset.sevenLMain);
+    if (continuingSix && order.length == 7) {
+      return MultiLiveLayouts.create(MultiLiveLayoutPreset.sevenLMain, order);
+    }
+    if ((continuingSix || continuingSeven) && order.length == 8) {
+      // The eighth room extends the right column; the lower row keeps 4–7.
+      final lOrder = [...order];
+      final eighth = lOrder.removeLast();
+      lOrder.insert(3, eighth);
+      return MultiLiveLayouts.create(MultiLiveLayoutPreset.eightLMain, lOrder);
+    }
+    return _defaultLayout(order);
+  }
+
+  List<String> _layoutOrderForDefault() {
+    final tree = _layout;
+    final order = tree?.roomIds ?? const <String>[];
+    return _isFourRoomGrid(tree) ? _gridRowMajorOrder(order) : [...order];
+  }
+
+  bool _isFourRoomGrid(MultiLiveLayoutNode? tree) {
+    if (tree is! MultiLiveSplit ||
+        tree.axis != Axis.horizontal ||
+        tree.first is! MultiLiveSplit ||
+        tree.second is! MultiLiveSplit) {
+      return false;
+    }
+    final left = tree.first as MultiLiveSplit;
+    final right = tree.second as MultiLiveSplit;
+    return left.axis == Axis.vertical &&
+        right.axis == Axis.vertical &&
+        left.first is MultiLiveLeaf &&
+        left.second is MultiLiveLeaf &&
+        right.first is MultiLiveLeaf &&
+        right.second is MultiLiveLeaf;
+  }
+
+  List<String> _gridRowMajorOrder(List<String> order) {
+    if (order.length != 4) return [...order];
+    final visual = [...order];
+    final second = visual[1];
+    visual[1] = visual[2];
+    visual[2] = second;
+    return visual;
+  }
 
   String _allocateId() {
     String id;
@@ -300,10 +352,10 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
       _capacity();
       return;
     }
-    final oldOrder = _layout?.roomIds ?? const <String>[];
+    final oldOrder = _layoutOrderForDefault();
     final id = _allocateId();
     if (!await _create(id, spec) || _closing) return;
-    _layout = _defaultLayout([...oldOrder, id]);
+    _layout = _layoutAfterAdding([...oldOrder, id]);
     _setSelected(id);
     if (save) _save();
     _notify();
@@ -320,7 +372,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   }
 
   Future<void> _addSpecs(List<MultiLiveRoomSpec> specs) async {
-    final order = [...?_layout?.roomIds];
+    final order = _layoutOrderForDefault();
     final seen = <String>{};
     var added = 0;
     var duplicate = 0;
@@ -347,7 +399,7 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
     }
     if (_closing) return;
     if (lastAdded != null) {
-      _layout = _defaultLayout(order);
+      _layout = _layoutAfterAdding(order);
       _setSelected(lastAdded);
       _save();
       _notify();
@@ -443,6 +495,10 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   Future<void> _remove(String id) async {
     final previous = _sessions.remove(id);
     if (previous == null) return;
+    previous.prepareForRemoval();
+    if (identical(_reloadingSessions[id], previous)) {
+      _reloadingSessions.remove(id);
+    }
     _bodyBuilders.remove(id);
     _layout = MultiLiveLayouts.remove(_layout, id);
     if (_maximized == id) _maximized = null;
@@ -458,26 +514,40 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
   }
 
   @override
-  bool isRoomReloading(String id) => _reloadingRoomIds.contains(id);
+  bool isRoomReloading(String id) {
+    final session = _sessions[id];
+    return session != null && identical(_reloadingSessions[id], session);
+  }
 
   @override
-  Future<void> reloadRoom(String id) => _run(() async {
-        if (_closing) return;
-        final session = sessionFor(id);
-        if (session == null) return;
-        // 已在重载中则忽略重复触发。
-        if (!_reloadingRoomIds.add(id)) return;
-        _notify();
-        try {
-          final room = session.room;
-          if (room != null) await room.reloadRoomData();
-        } catch (_) {
+  Future<void> reloadRoom(String id) {
+    if (_closing) return Future<void>.value();
+    final session = sessionFor(id);
+    if (session == null || identical(_reloadingSessions[id], session)) {
+      return Future<void>.value();
+    }
+    // Reloading performs network I/O that can remain pending during a stall.
+    // Keep it out of the workspace mutation queue so a stalled room cannot
+    // block closing or controls for every other room.
+    _reloadingSessions[id] = session;
+    _notify();
+    return Future<void>.sync(() async {
+      try {
+        final room = session.room;
+        if (room != null) await room.reloadRoomData();
+      } catch (_) {
+        if (identical(_sessions[id], session) &&
+            identical(_reloadingSessions[id], session)) {
           _show('重新加载房间失败，请重试');
-        } finally {
-          _reloadingRoomIds.remove(id);
-          _notify();
         }
-      });
+      } finally {
+        if (identical(_reloadingSessions[id], session)) {
+          _reloadingSessions.remove(id);
+          if (identical(_sessions[id], session)) _notify();
+        }
+      }
+    });
+  }
 
   @override
   Future<void> closeRoom(String id) => _run(() => _remove(id));
@@ -608,20 +678,61 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
     if (_closing ||
         busy ||
         tree == null ||
+        !preset.isSelectable ||
         preset.roomCount != _sessions.length) {
       return;
     }
-    final order = [...tree.roomIds];
+    var order = [...tree.roomIds];
     // Grid traversal is column-major; feed the visual order back row-major.
     if (preset == MultiLiveLayoutPreset.grid &&
         tree is MultiLiveSplit &&
         tree.first is MultiLiveSplit &&
         tree.second is MultiLiveSplit) {
-      final second = order[1];
-      order[1] = order[2];
-      order[2] = second;
+      order = _gridRowMajorOrder(order);
+    }
+    if (order.length == 9 && _isNineGridLayout(tree)) {
+      final columnMajor = [...order];
+      order
+        ..clear()
+        ..addAll([
+          columnMajor[0],
+          columnMajor[3],
+          columnMajor[6],
+          columnMajor[1],
+          columnMajor[4],
+          columnMajor[7],
+          columnMajor[2],
+          columnMajor[5],
+          columnMajor[8],
+        ]);
     }
     _changeLayout(MultiLiveLayouts.create(preset, order));
+  }
+
+  bool _isNineGridLayout(MultiLiveLayoutNode node) {
+    if (node is! MultiLiveSplit ||
+        node.id != 'root' ||
+        node.axis != Axis.horizontal ||
+        node.first is! MultiLiveSplit ||
+        node.second is! MultiLiveSplit) {
+      return false;
+    }
+    final left = node.first as MultiLiveSplit;
+    final right = node.second as MultiLiveSplit;
+    if (left.id != 'left-root' ||
+        right.id != 'right' ||
+        right.axis != Axis.horizontal ||
+        right.first is! MultiLiveSplit ||
+        right.second is! MultiLiveSplit) {
+      return false;
+    }
+    final middle = right.first as MultiLiveSplit;
+    final farRight = right.second as MultiLiveSplit;
+    return middle.id == 'middle-root' &&
+        farRight.id == 'right-root' &&
+        left.second is MultiLiveSplit &&
+        middle.second is MultiLiveSplit &&
+        farRight.second is MultiLiveSplit;
   }
 
   @override
@@ -641,6 +752,10 @@ class MultiLiveController extends ChangeNotifier implements MultiLiveViewModel {
 
   Future<void> close() {
     _closing = true;
+    _reloadingSessions.clear();
+    for (final session in _sessions.values) {
+      session.prepareForRemoval();
+    }
     if (!_stopPicking.isCompleted) _stopPicking.complete(null);
     return _closingFuture ??=
         _close().catchError((Object error, StackTrace stack) {

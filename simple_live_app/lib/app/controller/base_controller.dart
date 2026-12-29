@@ -58,19 +58,49 @@ class BasePageController<T> extends BaseController {
   int count = 0;
   int maxPage = 0;
   int pageSize = 24;
+  int _requestGeneration = 0;
+  int? _loadingGeneration;
   var canLoadMore = false.obs;
   var list = <T>[].obs;
 
   Future refreshData() async {
+    if (isClosed) return;
+    final generation = ++_requestGeneration;
     currentPage = 1;
     list.value = [];
-    await loadData();
+    await _loadData(generation);
   }
 
-  Future loadData() async {
+  @override
+  void onClose() {
+    invalidatePendingRequests();
+    scrollController.dispose();
+    easyRefreshController.dispose();
+    super.onClose();
+  }
+
+  /// Invalidates pending results without starting another request.
+  ///
+  /// Search uses this when the query changes on an inactive site.
+  void invalidatePendingRequests() {
+    _requestGeneration++;
+    _loadingGeneration = null;
+    loadding = false;
+    pageLoadding.value = false;
+  }
+
+  Future loadData() =>
+      isClosed ? Future<void>.value() : _loadData(_requestGeneration);
+
+  Future<void> _loadData(int generation) async {
     final page = currentPage;
+    if (isClosed ||
+        generation != _requestGeneration ||
+        _loadingGeneration == generation) {
+      return;
+    }
     try {
-      if (loadding) return;
+      _loadingGeneration = generation;
       loadding = true;
       pageError.value = false;
       pageEmpty.value = false;
@@ -78,6 +108,8 @@ class BasePageController<T> extends BaseController {
       pageLoadding.value = page == 1;
 
       var result = await getData(page, pageSize);
+      if (isClosed || generation != _requestGeneration) return;
+
       //是否可以加载更多
       if (result.isNotEmpty) {
         currentPage = page + 1;
@@ -97,10 +129,15 @@ class BasePageController<T> extends BaseController {
         list.addAll(result);
       }
     } catch (e) {
-      handleError(e, showPageError: page == 1);
+      if (!isClosed && generation == _requestGeneration) {
+        handleError(e, showPageError: page == 1);
+      }
     } finally {
-      loadding = false;
-      pageLoadding.value = false;
+      if (!isClosed && _loadingGeneration == generation) {
+        _loadingGeneration = null;
+        loadding = false;
+        pageLoadding.value = false;
+      }
     }
   }
 

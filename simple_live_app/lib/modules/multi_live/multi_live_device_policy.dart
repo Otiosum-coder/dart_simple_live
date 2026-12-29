@@ -11,7 +11,8 @@ class MultiLiveDevicePolicy {
         TargetPlatform.windows ||
         TargetPlatform.macOS ||
         TargetPlatform.linux =>
-          4,
+          9,
+        TargetPlatform.android || TargetPlatform.iOS => 2,
         _ => 2,
       };
 }

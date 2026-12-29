@@ -264,12 +264,17 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     if (embedded) return;
     // PiP 订阅由 disposeStream 统一等待取消，避免重复或遗漏取消错误。
     //pip.dispose();
-    await SystemChrome.setEnabledSystemUIMode(
-      SystemUiMode.edgeToEdge,
-      overlays: SystemUiOverlay.values,
-    );
+    // Desktop players do not own mobile system bars or orientation locks.
+    // Avoid sending those platform-channel calls during desktop disposal;
+    // brightness is still restored on macOS because the player can change it.
+    if (Platform.isAndroid || Platform.isIOS) {
+      await SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.edgeToEdge,
+        overlays: SystemUiOverlay.values,
+      );
 
-    await setPortraitOrientation();
+      await setPortraitOrientation();
+    }
     if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
       // 亮度重置,桌面平台可能会报错,暂时不处理桌面平台的亮度
       try {
@@ -278,8 +283,6 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
         Log.logPrint(e);
       }
     }
-
-
   }
 
   /// 进入全屏
@@ -720,7 +723,9 @@ class PlayerController extends BaseController
     initSystem();
     initStream();
     //设置音量
-    if (!embedded) player.setVolume(AppSettingsController.instance.playerVolume.value);
+    if (!embedded) {
+      player.setVolume(AppSettingsController.instance.playerVolume.value);
+    }
     // 桌面端：监听窗口全屏变化（F11 / ESC / 双击标题栏），同步 App 的全屏状态
     if (!embedded && !Platform.isAndroid && !Platform.isIOS) {
       windowManager.addListener(this);

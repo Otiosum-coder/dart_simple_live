@@ -8,6 +8,7 @@ import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/services/live_notification_service.dart';
 import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
+import 'package:simple_live_app/widgets/settings/settings_duration_picker.dart';
 import 'package:simple_live_app/widgets/settings/settings_switch.dart';
 import 'dart:io';
 
@@ -80,8 +81,9 @@ class FollowSettingsPage extends GetView<AppSettingsController> {
                     visible: controller.autoUpdateFollowEnable.value,
                     child: SettingsAction(
                       title: "自动更新间隔",
-                      value:
-                          "${controller.autoUpdateFollowDuration.value ~/ 60}小时${controller.autoUpdateFollowDuration.value % 60}分钟",
+                      value: formatSettingsDuration(
+                        controller.autoUpdateFollowDuration.value,
+                      ),
                       onTap: () {
                         setTimer(context);
                       },
@@ -132,21 +134,9 @@ class FollowSettingsPage extends GetView<AppSettingsController> {
   }
 
   void setTimer(BuildContext context) async {
-    var value = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(
-        hour: controller.autoUpdateFollowDuration.value ~/ 60,
-        minute: controller.autoUpdateFollowDuration.value % 60,
-      ),
-      initialEntryMode: TimePickerEntryMode.inputOnly,
-      builder: (_, child) {
-        return MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            alwaysUse24HourFormat: true,
-          ),
-          child: child!,
-        );
-      },
+    var value = await showSettingsDurationPicker(
+      context,
+      controller.autoUpdateFollowDuration.value,
     );
     if (value == null || (value.hour == 0 && value.minute == 0)) {
       return;

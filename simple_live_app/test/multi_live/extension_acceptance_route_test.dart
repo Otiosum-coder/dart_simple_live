@@ -468,7 +468,7 @@ void main() {
   }, variant: _desktop);
 
   for (final (platform, capacity) in [
-    (TargetPlatform.windows, 4),
+    (TargetPlatform.windows, 9),
     (TargetPlatform.android, 2),
   ]) {
     testWidgets(

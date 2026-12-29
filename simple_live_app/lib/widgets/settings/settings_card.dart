@@ -1,5 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
+
+Widget buildSettingsSectionTitle(String title, {double top = 24}) {
+  return Padding(
+    padding: AppStyle.edgeInsetsA12.copyWith(top: top),
+    child: Text(title, style: Get.textTheme.titleSmall),
+  );
+}
 
 class SettingsCard extends StatelessWidget {
   final Widget child;

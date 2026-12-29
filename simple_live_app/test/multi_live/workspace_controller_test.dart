@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/multi_live/multi_live_controller.dart';
 import 'package:simple_live_app/modules/multi_live/integration/multi_live_route.dart';
+import 'package:simple_live_app/modules/multi_live/layout/multi_live_layout.dart';
 import 'package:simple_live_app/modules/multi_live/multi_live_device_policy.dart';
 import 'package:simple_live_app/modules/multi_live/session/multi_live_room_session.dart';
 import 'package:simple_live_app/modules/multi_live/storage/multi_live_workspace_store.dart';
@@ -13,6 +14,13 @@ import 'package:simple_live_app/modules/multi_live/widgets/multi_live_view_model
 
 MultiLiveRoomSpec spec(String room) =>
     MultiLiveRoomSpec(siteId: 'douyu', roomId: room);
+
+Object _layoutShape(MultiLiveLayoutNode? node) => switch (node) {
+      null => 'empty',
+      MultiLiveLeaf() => 'leaf',
+      MultiLiveSplit(:final axis, :final ratio, :final first, :final second) =>
+        [axis.name, ratio, _layoutShape(first), _layoutShape(second)],
+    };
 
 class _Harness {
   _Harness(TargetPlatform platform,
@@ -138,7 +146,8 @@ void main() {
       'first back restores split; route exits once after close and flush',
       (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(SystemChannels.platform, (_) async => null);
+    messenger.setMockMethodCallHandler(
+        SystemChannels.platform, (_) async => null);
     addTearDown(() =>
         messenger.setMockMethodCallHandler(SystemChannels.platform, null));
     final written = Completer<void>();
@@ -207,9 +216,9 @@ void main() {
   });
 
   for (final (platform, capacity) in [
-    (TargetPlatform.windows, 4),
-    (TargetPlatform.macOS, 4),
-    (TargetPlatform.linux, 4),
+    (TargetPlatform.windows, 9),
+    (TargetPlatform.macOS, 9),
+    (TargetPlatform.linux, 9),
     (TargetPlatform.android, 2),
     (TargetPlatform.iOS, 2),
   ]) {
@@ -219,13 +228,185 @@ void main() {
       final h = _Harness(platform);
       addTearDown(h.dispose);
       await Future.wait(
-          [for (var i = 0; i < 6; i++) h.model.addSpec(spec('$i'))]);
+          [for (var i = 0; i < 12; i++) h.model.addSpec(spec('$i'))]);
       expect(h.model.rooms, hasLength(capacity));
       expect(h.drivers, hasLength(capacity));
-      expect(h.notices, hasLength(6 - capacity));
+      expect(h.notices, hasLength(12 - capacity));
       expect(h.peakSenders, 1);
     });
   }
+
+  test('desktop nine-grid preset keeps visual room positions when reapplied',
+      () async {
+    final h = _Harness(TargetPlatform.windows);
+    addTearDown(h.dispose);
+    for (var i = 0; i < 9; i++) {
+      await h.model.addSpec(spec('$i'));
+    }
+    final before =
+        MultiLiveLayouts.geometry(h.model.layout, const Size(900, 900));
+    h.model.setPreset(MultiLiveLayoutPreset.nineGrid);
+    final after =
+        MultiLiveLayouts.geometry(h.model.layout, const Size(900, 900));
+    for (var i = 0; i < 9; i++) {
+      final room = h.model.rooms[i].id;
+      expect(after.rooms[room]!.center, before.rooms[room]!.center);
+    }
+  });
+
+  test('nine-room choices keep visual order, swaps and saved split positions',
+      () async {
+    for (final preset in [
+      MultiLiveLayoutPreset.nineFourMediumFourSmall,
+      MultiLiveLayoutPreset.nineLMain,
+    ]) {
+      final h = _Harness(TargetPlatform.windows);
+      addTearDown(h.dispose);
+      await h.model.addSpecs(List.generate(9, (i) => spec('$i')));
+      final order = h.model.rooms.map((room) => room.id).toList();
+      h.model.setPreset(preset);
+      expect(h.model.layout!.roomIds, order);
+      expect(MultiLiveLayouts.matchesPreset(h.model.layout, preset), isTrue);
+      h.model.swapRooms(order[1], order[8]);
+      final second = order[1];
+      order[1] = order[8];
+      order[8] = second;
+      h.model.resizeSplit('root', .6);
+      final edited = h.model.layout!;
+      expect(edited.roomIds, order);
+      expect((edited as MultiLiveSplit).ratio, .6);
+      await h.model.close();
+      final restored = _Harness(TargetPlatform.windows, raw: h.writes.last);
+      addTearDown(restored.dispose);
+      final saved = await restored.model.loadSavedWorkspace();
+      await restored.model.restore(saved.snapshot!);
+      expect(restored.model.layout!.toJson(), edited.toJson());
+      restored.model.setPreset(MultiLiveLayoutPreset.nineGrid);
+      final grid =
+          MultiLiveLayouts.create(MultiLiveLayoutPreset.nineGrid, order)!;
+      expect(restored.model.layout!.toJson(), grid.toJson());
+    }
+  });
+
+  test('desktop additions select the approved default for each room count',
+      () async {
+    for (var count = 2; count <= 9; count++) {
+      final h = _Harness(TargetPlatform.windows);
+      addTearDown(h.dispose);
+      while (h.model.rooms.length < count) {
+        await h.model.addSpec(spec('default-room-${h.model.rooms.length}'));
+      }
+      final layout = h.model.layout!;
+      final expectedPreset = count == 8
+          ? MultiLiveLayoutPreset.eightLMain
+          : MultiLiveLayouts.defaultPresetForCount(count);
+      final expected = MultiLiveLayouts.create(expectedPreset, layout.roomIds)!;
+      expect(_layoutShape(layout), _layoutShape(expected),
+          reason: '$count rooms');
+      expect(
+          MultiLiveLayouts.validate(
+              layout, h.model.rooms.map((room) => room.id)),
+          isTrue);
+    }
+  });
+
+  test('selecting every five through eight room preset maps rooms once',
+      () async {
+    for (final count in [5, 6, 7, 8]) {
+      final h = _Harness(TargetPlatform.windows);
+      addTearDown(h.dispose);
+      for (var index = 0; index < count; index++) {
+        await h.model.addSpec(spec('preset-$count-$index'));
+      }
+      final rooms = h.model.rooms.map((room) => room.id).toSet();
+      for (final preset in MultiLiveLayouts.presetsForCount(count)) {
+        h.model.setPreset(preset);
+        expect(h.model.layout!.roomIds, hasLength(count), reason: preset.name);
+        expect(h.model.layout!.roomIds.toSet(), rooms, reason: preset.name);
+        expect(MultiLiveLayouts.validate(h.model.layout, rooms), isTrue,
+            reason: preset.name);
+      }
+    }
+  });
+
+  test('restoring legacy geometry retains its ratios and hides its preset',
+      () async {
+    for (final preset
+        in MultiLiveLayoutPreset.values.where((p) => !p.isSelectable)) {
+      final h = _Harness(TargetPlatform.windows);
+      addTearDown(h.dispose);
+      final rooms = [
+        for (var index = 0; index < preset.roomCount; index++) 'old-$index'
+      ];
+      final tree = MultiLiveLayouts.create(preset, rooms)!;
+      await h.model.restore(MultiLiveWorkspaceSnapshot(
+          rooms: rooms.map((id) => MultiLiveSavedRoom(id, spec(id))),
+          layout: tree,
+          selectedRoomId: rooms.first));
+      expect(h.model.layout!.toJson(), tree.toJson(), reason: preset.name);
+      h.model.setPreset(preset);
+      expect(h.model.layout!.toJson(), tree.toJson(), reason: preset.name);
+      expect(MultiLiveLayouts.presetsForCount(rooms.length),
+          isNot(contains(preset)));
+    }
+  });
+
+  test('restored seven-room L keeps its room roles when adding the eighth',
+      () async {
+    final h = _Harness(TargetPlatform.windows);
+    addTearDown(h.dispose);
+    final rooms = [for (var index = 0; index < 7; index++) 'saved-$index'];
+    final tree =
+        MultiLiveLayouts.create(MultiLiveLayoutPreset.sevenLMain, rooms)!;
+    await h.model.restore(MultiLiveWorkspaceSnapshot(
+        rooms: rooms.map((id) => MultiLiveSavedRoom(id, spec(id))),
+        layout: tree,
+        selectedRoomId: rooms.first));
+    await h.model.addSpec(spec('eighth'));
+    expect(h.model.layout!.roomIds,
+        [...rooms.take(3), h.model.rooms.last.id, ...rooms.skip(3)]);
+    expect(
+        MultiLiveLayouts.matchesPreset(
+            h.model.layout, MultiLiveLayoutPreset.eightLMain),
+        isTrue);
+  });
+
+  test('saved 13158 left-main proportions remain readable for user correction',
+      () async {
+    final h = _Harness(TargetPlatform.windows);
+    addTearDown(h.dispose);
+    const oldShape = MultiLiveSplit(
+        id: 'root',
+        axis: Axis.horizontal,
+        ratio: .62,
+        first: MultiLiveLeaf(id: 'room:a', roomId: 'a'),
+        second: MultiLiveSplit(
+            id: 'right',
+            axis: Axis.vertical,
+            ratio: .62,
+            first: MultiLiveLeaf(id: 'room:b', roomId: 'b'),
+            second: MultiLiveSplit(
+                id: 'rightBottom',
+                axis: Axis.vertical,
+                ratio: 1 / 3,
+                first: MultiLiveLeaf(id: 'room:c', roomId: 'c'),
+                second: MultiLiveLeaf(id: 'room:d', roomId: 'd'))));
+    final saved = MultiLiveWorkspaceSnapshot(
+        rooms:
+            ['a', 'b', 'c', 'd'].map((id) => MultiLiveSavedRoom(id, spec(id))),
+        layout: oldShape,
+        selectedRoomId: 'a');
+    await h.model.restore(saved);
+    expect(h.model.layout!.toJson(), oldShape.toJson());
+    final rects =
+        MultiLiveLayouts.geometry(h.model.layout, const Size(1600, 900)).rooms;
+    expect(rects['b']!.height, greaterThan(rects['c']!.height * 3));
+    h.model.setPreset(MultiLiveLayoutPreset.leftMainThree);
+    final corrected =
+        MultiLiveLayouts.geometry(h.model.layout, const Size(1600, 900)).rooms;
+    expect(corrected['b']!.height, closeTo(corrected['c']!.height, 5));
+    expect(corrected['d']!.height, closeTo(corrected['c']!.height, 5));
+  });
 
   test('replacement waits for old close and keeps remaining controllers',
       () async {

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
 import 'page_interaction_test.dart' show FakeModel, mount;
 
 void main() {

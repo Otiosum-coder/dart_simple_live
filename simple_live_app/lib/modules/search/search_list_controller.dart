@@ -36,6 +36,7 @@ class SearchListController extends BasePageController {
   }
 
   void clear() {
+    invalidatePendingRequests();
     pageEmpty.value = false;
     list.clear();
   }

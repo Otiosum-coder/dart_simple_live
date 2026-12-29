@@ -15,6 +15,11 @@ class MinePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final divider = Divider(
+      indent: 12,
+      endIndent: 12,
+      color: Colors.grey.withAlpha(25),
+    );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: Get.isDarkMode
           ? SystemUiOverlayStyle.light.copyWith(
@@ -53,168 +58,78 @@ class MinePage extends StatelessWidget {
                 ));
               },
             ),
-            Divider(
-              indent: 12,
-              endIndent: 12,
-              color: Colors.grey.withAlpha(25),
-            ),
+            divider,
             _buildCard(
               context,
               children: [
-                ListTile(
-                  leading: const Icon(Remix.history_line),
-                  title: const Text("观看记录"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kHistory);
-                  },
+                _MineTile(
+                  icon: Remix.history_line,
+                  title: "观看记录",
+                  onTap: () => Get.toNamed(RoutePath.kHistory),
                 ),
               ],
             ),
-            Divider(
-              indent: 12,
-              endIndent: 12,
-              color: Colors.grey.withAlpha(25),
+            divider,
+            _MineTile(
+              icon: Remix.account_circle_line,
+              title: "账号管理",
+              onTap: () => Get.toNamed(RoutePath.kSettingsAccount),
             ),
-            ListTile(
-              leading: const Icon(Remix.account_circle_line),
-              title: const Text("账号管理"),
-              trailing: const Icon(
-                Icons.chevron_right,
-                color: Colors.grey,
-              ),
-              onTap: () {
-                Get.toNamed(RoutePath.kSettingsAccount);
-              },
+            divider,
+            _MineTile(
+              icon: Icons.devices,
+              title: "数据同步",
+              onTap: () => Get.toNamed(RoutePath.kSync),
             ),
-            Divider(
-              indent: 12,
-              endIndent: 12,
-              color: Colors.grey.withAlpha(25),
+            divider,
+            _MineTile(
+              icon: Remix.link,
+              title: "链接解析",
+              onTap: () => Get.toNamed(RoutePath.kTools),
             ),
-            ListTile(
-              leading: const Icon(Icons.devices),
-              title: const Text("数据同步"),
-              trailing: const Icon(
-                Icons.chevron_right,
-                color: Colors.grey,
-              ),
-              onTap: () {
-                Get.toNamed(RoutePath.kSync);
-              },
-            ),
-            Divider(
-              indent: 12,
-              endIndent: 12,
-              color: Colors.grey.withAlpha(25),
-            ),
-            ListTile(
-              leading: const Icon(Remix.link),
-              title: const Text("链接解析"),
-              trailing: const Icon(
-                Icons.chevron_right,
-                color: Colors.grey,
-              ),
-              onTap: () {
-                Get.toNamed(RoutePath.kTools);
-              },
-            ),
-            Divider(
-              indent: 12,
-              endIndent: 12,
-              color: Colors.grey.withAlpha(25),
-            ),
+            divider,
             _buildCard(
               context,
               children: [
-                ListTile(
-                  leading: const Icon(Remix.moon_line),
-                  title: const Text("外观设置"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kAppstyleSetting);
-                  },
+                _MineTile(
+                  icon: Remix.moon_line,
+                  title: "外观设置",
+                  onTap: () => Get.toNamed(RoutePath.kAppstyleSetting),
                 ),
-                ListTile(
-                  leading: const Icon(Remix.home_2_line),
-                  title: const Text("主页设置"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kSettingsIndexed);
-                  },
+                _MineTile(
+                  icon: Remix.home_2_line,
+                  title: "主页设置",
+                  onTap: () => Get.toNamed(RoutePath.kSettingsIndexed),
                 ),
-                ListTile(
-                  leading: const Icon(Remix.play_circle_line),
-                  title: const Text("直播设置"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kSettingsPlay);
-                  },
+                _MineTile(
+                  icon: Remix.play_circle_line,
+                  title: "直播设置",
+                  onTap: () => Get.toNamed(RoutePath.kSettingsPlay),
                 ),
-                ListTile(
-                  leading: const Icon(Remix.text),
-                  title: const Text("弹幕设置"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kSettingsDanmu);
-                  },
+                _MineTile(
+                  icon: Remix.text,
+                  title: "弹幕设置",
+                  onTap: () => Get.toNamed(RoutePath.kSettingsDanmu),
                 ),
-                ListTile(
-                  leading: const Icon(Remix.heart_line),
-                  title: const Text("关注设置"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kSettingsFollow);
-                  },
+                _MineTile(
+                  icon: Remix.heart_line,
+                  title: "关注设置",
+                  onTap: () => Get.toNamed(RoutePath.kSettingsFollow),
                 ),
-                ListTile(
-                  leading: const Icon(Remix.timer_2_line),
-                  title: const Text("定时关闭"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kSettingsAutoExit);
-                  },
+                _MineTile(
+                  icon: Remix.timer_2_line,
+                  title: "定时关闭",
+                  onTap: () => Get.toNamed(RoutePath.kSettingsAutoExit),
                 ),
-                ListTile(
-                  leading: const Icon(Remix.apps_line),
-                  title: const Text("其他设置"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
-                  onTap: () {
-                    Get.toNamed(RoutePath.kSettingsOther);
-                  },
+                _MineTile(
+                  icon: Remix.apps_line,
+                  title: "其他设置",
+                  onTap: () => Get.toNamed(RoutePath.kSettingsOther),
                 ),
                 if (kDebugMode)
-                  ListTile(
-                    leading: const Icon(Remix.apps_line),
-                    title: const Text("测试"),
-                    trailing: const Icon(
-                      Icons.chevron_right,
-                      color: Colors.grey,
-                    ),
+                  _MineTile(
+                    icon: Remix.apps_line,
+                    title: "测试",
                     onTap: () async {
                       SignalRService signalRService = SignalRService();
                       await signalRService.connect();
@@ -225,30 +140,18 @@ class MinePage extends StatelessWidget {
                   ),
               ],
             ),
-            Divider(
-              indent: 12,
-              endIndent: 12,
-              color: Colors.grey.withAlpha(25),
-            ),
+            divider,
             _buildCard(
               context,
               children: [
-                const ListTile(
-                  leading: Icon(Remix.error_warning_line),
-                  title: Text("免责声明"),
-                  trailing: Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
+                const _MineTile(
+                  icon: Remix.error_warning_line,
+                  title: "免责声明",
                   onTap: Utils.showStatement,
                 ),
-                ListTile(
-                  leading: const Icon(Remix.github_line),
-                  title: const Text("开源主页"),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    color: Colors.grey,
-                  ),
+                _MineTile(
+                  icon: Remix.github_line,
+                  title: "开源主页",
                   onTap: () {
                     launchUrlString(
                       "https://github.com/Otiosum-coder/dart_simple_live",
@@ -276,6 +179,28 @@ class MinePage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: children,
       ),
+    );
+  }
+}
+
+class _MineTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final VoidCallback onTap;
+
+  const _MineTile({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: Icon(icon),
+      title: Text(title),
+      trailing: const Icon(Icons.chevron_right, color: Colors.grey),
+      onTap: onTap,
     );
   }
 }

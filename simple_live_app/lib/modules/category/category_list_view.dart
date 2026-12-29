@@ -11,17 +11,32 @@ import 'package:simple_live_app/widgets/shadow_card.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:sticky_headers/sticky_headers.dart';
 
-class CategoryListView extends StatelessWidget {
+class CategoryListView extends StatefulWidget {
   final String tag;
   const CategoryListView(this.tag, {Key? key}) : super(key: key);
+
+  @override
+  State<CategoryListView> createState() => _CategoryListViewState();
+}
+
+class _CategoryListViewState extends State<CategoryListView> {
   CategoryListController get controller =>
-      Get.find<CategoryListController>(tag: tag);
+      Get.find<CategoryListController>(tag: widget.tag);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) controller.loadInitialData();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return KeepAliveWrapper(
       child: Obx(
         () => EasyRefresh(
-          firstRefresh: true,
+          firstRefresh: false,
           controller: controller.easyRefreshController,
           onRefresh: controller.refreshData,
           header: MaterialHeader(
@@ -29,9 +44,18 @@ class CategoryListView extends StatelessWidget {
           ),
           child: ListView.builder(
             padding: AppStyle.edgeInsetsA12,
-            itemCount: controller.list.length,
+            itemCount: controller.list.length +
+                (controller.list.isEmpty && controller.pageLoadding.value
+                    ? 1
+                    : 0),
             controller: controller.scrollController,
             itemBuilder: (_, i) {
+              if (controller.list.isEmpty) {
+                return const SizedBox(
+                  height: 120,
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
               var item = controller.list[i];
               return Column(
                 children: [
@@ -107,7 +131,7 @@ class CategoryListView extends StatelessWidget {
     var pic = (item.pic ?? "").trim();
     if (pic.isNotEmpty) {
       final isLocalGameArtwork = DouyinGameArtwork.isLocalGameArtwork(pic);
-      final localFallback = tag == 'douyin'
+      final localFallback = widget.tag == 'douyin'
           ? DouyinGameArtwork.assetUriForCategory(
               categoryId: item.id, categoryName: item.name)
           : null;

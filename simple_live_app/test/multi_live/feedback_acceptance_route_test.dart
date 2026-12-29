@@ -506,7 +506,7 @@ void main() {
       (tester) async {
     final h = _Workspace(tester);
     await h.mount();
-    expect(h.model.maxRooms, 4);
+    expect(h.model.maxRooms, 9);
     await h.model.addSpec(_second);
     await h.frame();
     final second = h.model.selectedRoomId!;
@@ -514,14 +514,14 @@ void main() {
 
     await h.tap(_key('layout-presets'));
     await h.key(_escape);
-    expect(find.text('上下双屏 · 2路'), findsNothing);
+    expect(find.byKey(const ValueKey('layout-option:stacked')), findsNothing);
     await h.key(LogicalKeyboardKey.numpadEnter);
     h.expectPrompt(_second.roomId);
     await h.key(_enter);
     expect(_prompt, findsNothing);
 
     await h.tap(_key('layout-presets'));
-    await h.tap(find.text('上下双屏 · 2路'));
+    await h.tap(find.byKey(const ValueKey('layout-option:stacked')));
     await h.key(_enter);
     h.expectPrompt(_second.roomId);
     await h.key(_escape);
@@ -727,7 +727,8 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: _android);
 
-  testWidgets('phone maximize enlarges one room to landscape; Back restores the split',
+  testWidgets(
+      'phone maximize enlarges one room to landscape; Back restores the split',
       (tester) async {
     final h = _Workspace(tester);
     const portrait = Size(320, 568);
@@ -751,10 +752,8 @@ void main() {
     h.model.maximizeRoom(ids.last);
     await tester.pumpAndSettle();
     // 进入多开页面先锁竖屏，放大时才转横屏。
-    expect(h.orientations.first, [
-      'DeviceOrientation.portraitUp',
-      'DeviceOrientation.portraitDown'
-    ]);
+    expect(h.orientations.first,
+        ['DeviceOrientation.portraitUp', 'DeviceOrientation.portraitDown']);
     expect(h.orientations.last, [
       'DeviceOrientation.landscapeLeft',
       'DeviceOrientation.landscapeRight'
@@ -765,30 +764,29 @@ void main() {
     expect(composer, findsNothing);
     expect(find.byKey(ValueKey('tile:${ids.last}')), findsNothing);
     await h.resize(landscape);
-    expect(h.drivers.values.map((driver) => driver.room.closes), everyElement(0));
+    expect(
+        h.drivers.values.map((driver) => driver.room.closes), everyElement(0));
 
     // Back leaves landscape and restores the split without recreating players.
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(h.model.maximizedRoomId, isNull);
     // 退出横屏回到竖屏双开，而不是跟随系统停在横屏。
-    expect(h.orientations.last, [
-      'DeviceOrientation.portraitUp',
-      'DeviceOrientation.portraitDown'
-    ]);
+    expect(h.orientations.last,
+        ['DeviceOrientation.portraitUp', 'DeviceOrientation.portraitDown']);
     expect(h.systemUi.last.method, 'SystemChrome.setEnabledSystemUIMode');
     expect(h.systemUi.last.arguments, 'SystemUiMode.edgeToEdge');
     await h.resize(portrait);
     expect(find.byType(AppBar), findsOneWidget);
     expect(find.byKey(ValueKey('tile:${ids.last}')), findsOneWidget);
     expect(h.model.selectedRoomId, selected);
-    expect(tester.widget<TextField>(composer).controller!.text,
-        '保留横屏切换前的草稿');
+    expect(tester.widget<TextField>(composer).controller!.text, '保留横屏切换前的草稿');
     expect(h.transitions, isEmpty);
     expect(tester.takeException(), isNull);
   }, variant: _android);
 
-  testWidgets('phone route disposal releases landscape preference', (tester) async {
+  testWidgets('phone route disposal releases landscape preference',
+      (tester) async {
     final h = _Workspace(tester);
     await h.mount(size: const Size(360, 690));
     await h.model.addSpec(_second);
@@ -804,7 +802,8 @@ void main() {
     // 离开多开路由后把方向策略交还给应用（允许全部方向）。
     expect(h.orientations.last, hasLength(4));
     expect(h.systemUi.last.arguments, 'SystemUiMode.edgeToEdge');
-    expect(h.drivers.values.map((driver) => driver.room.closes), everyElement(1));
+    expect(
+        h.drivers.values.map((driver) => driver.room.closes), everyElement(1));
     expect(tester.takeException(), isNull);
   }, variant: _android);
 

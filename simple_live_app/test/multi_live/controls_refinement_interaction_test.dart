@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:simple_live_app/modules/multi_live/multi_live_page.dart';
-import 'package:simple_live_app/modules/multi_live/widgets/multi_live_view_model.dart';
 import 'page_interaction_test.dart' show FakeModel, Probe;
 
 class _TrackedModel extends FakeModel {
@@ -76,7 +75,7 @@ void main() {
     }
     await tester.tap(find.byKey(const ValueKey('layout-presets')));
     await tester.pumpAndSettle();
-    final preset = find.text('${MultiLiveLayoutPreset.sideBySide.label} · 2路');
+    final preset = find.byKey(const ValueKey('layout-option:sideBySide'));
     expect(preset, findsOneWidget);
     await tester.tap(preset);
     await tester.pumpAndSettle();

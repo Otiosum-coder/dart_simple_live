@@ -108,7 +108,7 @@ class MultiLiveWorkspaceStore {
       return invalid;
     }
     final savedRooms = data['rooms'];
-    if (savedRooms is! List || savedRooms.length > 4) return invalid;
+    if (savedRooms is! List || savedRooms.length > 9) return invalid;
     final rooms = <MultiLiveSavedRoom>[];
     final ids = <String>{};
     final roomKeys = <String>{};

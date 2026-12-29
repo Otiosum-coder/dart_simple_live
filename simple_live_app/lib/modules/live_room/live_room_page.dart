@@ -13,22 +13,19 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/live_room_follow_list.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
 import 'package:simple_live_app/modules/live_room/player/player_scale.dart';
+import 'package:simple_live_app/modules/settings/chat_settings_card.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/services/background_playback.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
-import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/utils/emoji_utils.dart';
 import 'package:simple_live_app/widgets/danmaku_input_bar.dart';
-import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
-import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/keep_alive_wrapper.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
 import 'package:simple_live_app/widgets/settings/settings_action.dart';
 import 'package:simple_live_app/widgets/settings/settings_card.dart';
-import 'package:simple_live_app/widgets/settings/settings_number.dart';
-import 'package:simple_live_app/widgets/settings/settings_switch.dart';
 import 'package:simple_live_app/widgets/superchat_card.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
@@ -1177,75 +1174,9 @@ class LiveRoomPage extends GetView<LiveRoomController> {
             ),
           ),
         ),
-        Padding(
-          padding: AppStyle.edgeInsetsA12,
-          child: Text(
-            "聊天区",
-            style: Get.textTheme.titleSmall,
-          ),
-        ),
-        SettingsCard(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Obx(
-                () => SettingsNumber(
-                  title: "文字大小",
-                  value:
-                      AppSettingsController.instance.chatTextSize.value.toInt(),
-                  min: 8,
-                  max: 36,
-                  onChanged: (e) {
-                    AppSettingsController.instance
-                        .setChatTextSize(e.toDouble());
-                  },
-                ),
-              ),
-              AppStyle.divider,
-              Obx(
-                () => SettingsNumber(
-                  title: "上下间隔",
-                  value:
-                      AppSettingsController.instance.chatTextGap.value.toInt(),
-                  min: 0,
-                  max: 12,
-                  onChanged: (e) {
-                    AppSettingsController.instance.setChatTextGap(e.toDouble());
-                  },
-                ),
-              ),
-              AppStyle.divider,
-              Obx(
-                () => SettingsSwitch(
-                  title: "气泡样式",
-                  value: AppSettingsController.instance.chatBubbleStyle.value,
-                  onChanged: (e) {
-                    AppSettingsController.instance.setChatBubbleStyle(e);
-                  },
-                ),
-              ),
-              AppStyle.divider,
-              Obx(
-                () => SettingsSwitch(
-                  title: "播放器中显示SC",
-                  subtitle: "哔哩哔哩 SC、斗鱼高能弹幕、虎牙上头条",
-                  value:
-                      AppSettingsController.instance.playershowSuperChat.value,
-                  onChanged: (e) {
-                    AppSettingsController.instance.setPlayerShowSuperChat(e);
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: AppStyle.edgeInsetsA12,
-          child: Text(
-            "更多设置",
-            style: Get.textTheme.titleSmall,
-          ),
-        ),
+        buildSettingsSectionTitle("聊天区", top: 12),
+        const ChatSettingsCard(includeSuperChat: true),
+        buildSettingsSectionTitle("更多设置", top: 12),
         SettingsCard(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1277,44 +1208,12 @@ class LiveRoomPage extends GetView<LiveRoomController> {
   }
 
   Widget buildFollowList() {
-    return Obx(
-      () => Stack(
-        children: [
-          RefreshIndicator(
-            onRefresh: FollowService.instance.loadData,
-            child: ListView.builder(
-              itemCount: FollowService.instance.liveList.length,
-              itemBuilder: (_, i) {
-                var item = FollowService.instance.liveList[i];
-                return Obx(
-                  () => FollowUserItem(
-                    item: item,
-                    showManageAction: false,
-                    playing: controller.rxSite.value.id == item.siteId &&
-                        controller.rxRoomId.value == item.roomId,
-                    onTap: () {
-                      controller.resetRoom(
-                        Sites.allSites[item.siteId]!,
-                        item.roomId,
-                      );
-                    },
-                  ),
-                );
-              },
-            ),
-          ),
-          if (Platform.isLinux || Platform.isWindows || Platform.isMacOS)
-            Positioned(
-              right: 12,
-              bottom: 12,
-              child: Obx(
-                () => DesktopRefreshButton(
-                  refreshing: FollowService.instance.updating.value,
-                  onPressed: FollowService.instance.loadData,
-                ),
-              ),
-            ),
-        ],
+    return LiveRoomFollowList(
+      currentSite: controller.rxSite,
+      currentRoomId: controller.rxRoomId,
+      onRoomSelected: (item) => controller.resetRoom(
+        Sites.allSites[item.siteId]!,
+        item.roomId,
       ),
     );
   }

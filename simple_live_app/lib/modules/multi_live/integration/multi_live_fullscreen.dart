@@ -163,13 +163,22 @@ class MultiLiveWindowFullscreenController extends ChangeNotifier
       });
 
   Future<void> _setFullscreen(bool value) async {
-    final current = await _readState();
-    if (current.fullscreen == value) {
+    // Fullscreen is the only state needed to decide whether a transition is
+    // necessary. Read maximize/bounds only when entering and a snapshot must
+    // be saved; a no-op exit should not query unrelated window geometry.
+    final fullscreen = await _backend!.isFullScreen();
+    if (fullscreen == value) {
       _setFullscreenState(value);
       return;
     }
     if (_closing) return;
-    if (value) _beforeFullscreen = current;
+    if (value) {
+      _beforeFullscreen = _WindowState(
+        fullscreen,
+        await _backend!.isMaximized(),
+        await _backend!.getBounds(),
+      );
+    }
     _touchedWindow = true;
     await _backend!.setFullScreen(value);
     if (!value && _beforeFullscreen != null) {
@@ -242,7 +251,7 @@ class MultiLiveWindowFullscreenController extends ChangeNotifier
         failure ??= error;
         failureStack ??= stack;
       }
-      if (failure != null) Error.throwWithStackTrace(failure!, failureStack!);
+      if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
       _closed = true;
     }, duringClose: true).catchError((Object error, StackTrace stack) {
       _closeFuture = null;
